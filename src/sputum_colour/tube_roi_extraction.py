@@ -37,7 +37,6 @@ def get_oriented_lines(lines_in_tube_mask, orientation_tolerance_angles):
         angle = np.degrees(angle_rads)
         if angle < 0:
             angle += 180
-        print("ANGLE: ", angle)
 
         # Filter what is considered v/h based on orientation_tolerance_angles parameter
 
@@ -51,9 +50,44 @@ def get_oriented_lines(lines_in_tube_mask, orientation_tolerance_angles):
         ):
             horizontal_lines.append((row_pixel_list, col_pixel_list))
 
-        # break
-
     return vertical_lines, horizontal_lines
+
+
+def _get_line_coordinate_profile(line, dist_coord, fixed_coord):
+    coord_values = {}
+    for fixed_value, dist_value in zip(line[fixed_coord], line[dist_coord]):
+        coord_values.setdefault(fixed_value, []).append(dist_value)
+
+    return {
+        fixed_value: sum(values) / len(values)
+        for fixed_value, values in coord_values.items()
+    }
+
+
+def _get_pair_distance_and_midpoint(profile1, profile2):
+    start1 = min(profile1)
+    start2 = min(profile2)
+    span1 = max(profile1) - start1
+    span2 = max(profile2) - start2
+    total_dist = 0
+    total_midpoint = 0
+    count = 0
+
+    for offset in range(max(span1, span2)):
+        coord_value1 = profile1.get(start1 + offset)
+        coord_value2 = profile2.get(start2 + offset)
+        if coord_value1 is None:
+            continue  # Ignore this row/column as only 0/1 line has a pixel here
+        if coord_value2 is None:
+            continue  # Ignore this row/column as only 0/1 line has a pixel here
+
+        lines_distance = abs(coord_value1 - coord_value2)
+        total_dist += lines_distance
+        lines_midpoint = min(coord_value1, coord_value2) + lines_distance / 2
+        total_midpoint += lines_midpoint
+        count += 1
+
+    return total_dist / count, total_midpoint / count
 
 
 # Calculate average distance between all lines
@@ -61,12 +95,6 @@ def get_oriented_lines(lines_in_tube_mask, orientation_tolerance_angles):
 def get_average_distance(
     line_type, lines
 ):  # lines = list of [y_coords, x_coords] (or their keys if need dict of atributes)
-
-    lines_dict = dict(enumerate(lines, start=0))
-
-    line_key_pairs = list(itertools.combinations(lines_dict, 2))
-    line_pairs = [(lines_dict[a], lines_dict[b]) for (a, b) in line_key_pairs]
-
     if line_type == "vertical":
         dist_coord = 1  # x
         fixed_coord = 0  # y
@@ -76,74 +104,16 @@ def get_average_distance(
 
     # Need to calculate horizontal distance
 
+    profiles = [
+        _get_line_coordinate_profile(line, dist_coord, fixed_coord) for line in lines
+    ]
     pair_distances = {}
     pair_midpoints = {}
-    for pair_n in range(len(line_pairs)):
-        (l1, l2) = line_pairs[pair_n]
-        (key1, key2) = line_key_pairs[pair_n]
-        total_dist = 0
-        total_midpoint = 0
-        count = 0
-        start_align_val_l1 = min(l1[fixed_coord])
-        start_align_val_l2 = min(l2[fixed_coord])
-        end_align_val_l1 = max(l1[fixed_coord])
-        end_align_val_l2 = max(l2[fixed_coord])
-        l1_len = abs(end_align_val_l1 - start_align_val_l1)
-        l2_len = abs(end_align_val_l2 - start_align_val_l2)
-        loop_range = max(l1_len, l2_len)
-        for i in range(loop_range):
-            l1_index = i + start_align_val_l1
-            l2_index = i + start_align_val_l2
-
-            matrix_indices_l1 = [
-                idx
-                for idx in range(len(l1[fixed_coord]))
-                if l1[fixed_coord][idx] == l1_index
-            ]
-            coord_values_l1 = [
-                l1[dist_coord][matrix_idx_l1] for matrix_idx_l1 in matrix_indices_l1
-            ]
-            if len(coord_values_l1) > 1:
-                coord_value_l1 == sum(coord_values_l1) / len(coord_values_l1)
-            elif len(coord_values_l1) == 1:
-                coord_value_l1 = coord_values_l1[0]
-            elif len(coord_values_l1) == 0:
-                continue  # Ignore this row/column as only 0/1 line has a pixel here
-            else:
-                print("whoops1")
-                pass
-
-            matrix_indices_l2 = [
-                idx
-                for idx in range(len(l2[fixed_coord]))
-                if l2[fixed_coord][idx] == l2_index
-            ]
-            coord_values_l2 = [
-                l2[dist_coord][matrix_idx_l2] for matrix_idx_l2 in matrix_indices_l2
-            ]
-            if len(coord_values_l2) > 1:
-                coord_value_l2 == sum(coord_values_l2) / len(coord_values_l2)
-            elif len(coord_values_l2) == 1:
-                coord_value_l2 = coord_values_l2[0]
-            elif len(coord_values_l2) == 0:
-                continue  # Ignore this row/column as only 0/1 line has a pixel here
-            else:
-                print("whoops2")
-                pass
-
-            lines_distance = abs(coord_value_l1 - coord_value_l2)
-            total_dist += lines_distance
-
-            lines_midpoint = min(coord_value_l1, coord_value_l2) + lines_distance / 2
-            total_midpoint += lines_midpoint
-
-            count += 1
-
-        average_distance = total_dist / count
-        average_midpoint_coord = total_midpoint / count
-
-        pair_distances[(key1, key2)] = average_distance
-        pair_midpoints[(key1, key2)] = average_midpoint_coord
+    for key1, profile1 in enumerate(profiles):
+        for key2 in range(key1 + 1, len(profiles)):
+            pair_distances[(key1, key2)], pair_midpoints[(key1, key2)] = (
+                _get_pair_distance_and_midpoint(profile1, profiles[key2])
+            )
 
     return pair_distances, pair_midpoints
 
@@ -157,17 +127,93 @@ def get_valid_line_pairs(pair_distances, t_low, t_high):
         k: v for k, v in pair_distances.items() if v >= t_low and v <= t_high
     }
     print("Num valid pairs: ", len(pairs_valid))
+    print("distances:", pairs_valid.items())
     key_pairs_valid = [k for k, v in pairs_valid.items()]  # tuples of valid keys
+    print(key_pairs_valid)
 
     return key_pairs_valid
+
+
+def _get_valid_line_pairs_in_edge_batches(
+    lines,
+    line_type,
+    t_low,
+    t_high,
+    batch_size,
+    print_batches=False,
+    stop_condition=None,
+    search_from_one_end=False,
+):
+    key_pairs_valid = []
+    pair_midpoints = {}
+    pair_distances = {}
+    half_batch_size = batch_size // 2
+    left = 0
+    right = len(lines)
+    batch_num = 0
+    examined_indices = []
+    dist_coord = 1 if line_type == "vertical" else 0
+    fixed_coord = 0 if line_type == "vertical" else 1
+    line_profiles = [
+        _get_line_coordinate_profile(line, dist_coord, fixed_coord) for line in lines
+    ]
+
+    while left < right:
+        left_indices = list(range(left, min(left + half_batch_size, right)))
+        if search_from_one_end:
+            right_start = right
+            batch_indices = left_indices
+        else:
+            right_start = max(left + len(left_indices), right - half_batch_size)
+            batch_indices = left_indices + list(range(right - 1, right_start - 1, -1))
+        previous_count = len(examined_indices)
+        examined_indices.extend(batch_indices)
+
+        if print_batches:
+            print("batch", batch_num)
+
+        new_pair_keys = []
+        for new_position in range(previous_count, len(examined_indices)):
+            for previous_position in range(new_position):
+                pair_key = (
+                    examined_indices[previous_position],
+                    examined_indices[new_position],
+                )
+                pair_distances[pair_key], pair_midpoints[pair_key] = (
+                    _get_pair_distance_and_midpoint(
+                        line_profiles[pair_key[0]],
+                        line_profiles[pair_key[1]],
+                    )
+                )
+                new_pair_keys.append(pair_key)
+
+        new_pair_distances = {
+            pair_key: pair_distances[pair_key] for pair_key in new_pair_keys
+        }
+        new_key_pairs_valid = get_valid_line_pairs(new_pair_distances, t_low, t_high)
+        if new_key_pairs_valid:
+            key_pairs_valid.extend(new_key_pairs_valid)
+            if stop_condition is None or stop_condition(
+                key_pairs_valid, new_key_pairs_valid
+            ):
+                break
+
+        left += len(left_indices)
+        right = right_start
+        batch_num += 1
+
+    return key_pairs_valid, pair_midpoints
 
 
 @monitored
 def plot_valid_lines(image, lines, key_pairs_valid):
 
-    key_lines_valid = set(itertools.chain(*key_pairs_valid))  # list of valid keys
-    print(key_lines_valid)
-    lines_valid = [lines[i] for i in key_lines_valid]  # list of valid lines
+    if key_pairs_valid is not None:
+        key_lines_valid = set(itertools.chain(*key_pairs_valid))  # list of valid keys
+        print(key_lines_valid)
+        lines_valid = [lines[i] for i in key_lines_valid]  # list of valid lines
+    else:
+        lines_valid = lines
 
     fig, ax = plt.subplots(1, 2, figsize=(10, 5))
 
@@ -206,6 +252,73 @@ def plot_valid_lines(image, lines, key_pairs_valid):
     return fig
 
 
+def _get_line_extents(lines):
+    return [(min(line[0]), max(line[0]), min(line[1]), max(line[1])) for line in lines]
+
+
+def _get_valid_tube_boxes_from_extents(
+    x_key_pairs_valid,
+    y_key_pairs_valid,
+    vertical_extents,
+    horizontal_extents,
+):
+    line_segment_tolerance = 10
+    valid_boxes = []
+    for vert_line_1_key, vert_line_2_key in x_key_pairs_valid:
+        vert_line_1 = vertical_extents[vert_line_1_key]
+        vert_line_2 = vertical_extents[vert_line_2_key]
+        for hor_line_1_key, hor_line_2_key in y_key_pairs_valid:
+            hor_line_1 = horizontal_extents[hor_line_1_key]
+            hor_line_2 = horizontal_extents[hor_line_2_key]
+
+            # line format is (row_pixel_list (y vals), col_pixel_list (x vals))
+
+            # Check if lowest x value of either line in hor pair is not less than lowest x val of vert line pair
+            lowest_x_hor = min(hor_line_1[2], hor_line_2[2])
+            lowest_x_vert = min(vert_line_1[2], vert_line_2[2])
+            if lowest_x_hor < lowest_x_vert - line_segment_tolerance:
+                # Invalid bbox
+                continue
+
+            # AND highest x value of either line in hor pair is not more than highest x val of vert line pair
+            highest_x_hor = max(hor_line_1[3], hor_line_2[3])
+            highest_x_vert = max(vert_line_1[3], vert_line_2[3])
+            if highest_x_hor > highest_x_vert + line_segment_tolerance:
+                # Invalid bbox
+                continue
+
+            # Then highest y val of either line in vert pair is not more than highest y val of hor line pair
+            highest_y_vert = max(vert_line_1[1], vert_line_2[1])
+            highest_y_hor = max(hor_line_1[1], hor_line_2[1])
+            if highest_y_vert > highest_y_hor + line_segment_tolerance:
+                # Invalid bbox
+                continue
+
+            # AND lowest y val of either line in vert pair is not less than lowest y val of hor pair
+            lowest_y_vert = min(vert_line_1[0], vert_line_2[0])
+            lowest_y_hor = min(hor_line_1[0], hor_line_2[0])
+            if lowest_y_vert < lowest_y_hor - line_segment_tolerance:
+                # Invalid bbox
+                continue
+
+            valid_boxes.append(
+                ((vert_line_1_key, vert_line_2_key), (hor_line_1_key, hor_line_2_key))
+            )
+
+    return valid_boxes  # list of ((vert_line_1_key, vert_line_2_key), (hor_line_1_key, hor_line_2_key))
+
+
+def get_valid_tube_box(
+    x_key_pairs_valid, y_key_pairs_valid, vertical_lines, horizontal_lines
+):
+    return _get_valid_tube_boxes_from_extents(
+        x_key_pairs_valid,
+        y_key_pairs_valid,
+        _get_line_extents(vertical_lines),
+        _get_line_extents(horizontal_lines),
+    )
+
+
 def choose_final_valid_midpoint(key_pairs_valid, lines, pair_midpoints):
 
     if len(key_pairs_valid) == 0:
@@ -227,7 +340,8 @@ def choose_final_valid_midpoint(key_pairs_valid, lines, pair_midpoints):
 @monitored
 def get_valid_tube_midpoint(
     image,
-    lines_in_tube_mask,
+    lines_in_tube_mask_vert,
+    lines_in_tube_mask_hor,
     orientation_tolerance_angles,
     test_tube_vert_t_low,
     test_tube_vert_t_high,
@@ -235,25 +349,64 @@ def get_valid_tube_midpoint(
     test_tube_hor_t_high,
     valid_line_filtering_method,
 ):
-    vertical_lines, horizontal_lines = get_oriented_lines(
-        lines_in_tube_mask, orientation_tolerance_angles
-    )
-    x_pair_distances, x_pair_midpoints = get_average_distance(
-        "vertical", vertical_lines
-    )
-    y_pair_distances, y_pair_midpoints = get_average_distance(
-        "horizontal", horizontal_lines
+    vertical_lines, _ = get_oriented_lines(
+        lines_in_tube_mask_vert, orientation_tolerance_angles
     )
 
-    x_key_pairs_valid = get_valid_line_pairs(
-        x_pair_distances, test_tube_vert_t_low, test_tube_vert_t_high
+    ordered_vertical_lines = sorted(vertical_lines, key=lambda line: line[1][0])
+
+    _, horizontal_lines = get_oriented_lines(
+        lines_in_tube_mask_hor, orientation_tolerance_angles
     )
-    y_key_pairs_valid = get_valid_line_pairs(
-        y_pair_distances, test_tube_hor_t_low, test_tube_hor_t_high
+    ordered_horizontal_lines = sorted(
+        horizontal_lines, key=lambda line: line[0][0], reverse=True
     )
 
-    fig1 = plot_valid_lines(image, vertical_lines, x_key_pairs_valid)
-    fig2 = plot_valid_lines(image, horizontal_lines, y_key_pairs_valid)
+    print("ALL ORIENTED")
+    fig1 = plot_valid_lines(image, ordered_vertical_lines, None)
+    fig2 = plot_valid_lines(image, ordered_horizontal_lines, None)
+
+    batch_size = 10
+    bounding_box_filtering = valid_line_filtering_method == "bounding box"
+    if bounding_box_filtering:
+        vertical_extents = _get_line_extents(ordered_vertical_lines)
+        horizontal_extents = _get_line_extents(ordered_horizontal_lines)
+
+    x_key_pairs_valid, x_pair_midpoints = _get_valid_line_pairs_in_edge_batches(
+        ordered_vertical_lines,
+        "vertical",
+        test_tube_vert_t_low,
+        test_tube_vert_t_high,
+        batch_size,
+        stop_condition=lambda *_: not bounding_box_filtering,
+    )
+
+    # print('before getting hor avg distance')
+
+    y_key_pairs_valid, y_pair_midpoints = _get_valid_line_pairs_in_edge_batches(
+        ordered_horizontal_lines,
+        "horizontal",
+        test_tube_hor_t_low,
+        test_tube_hor_t_high,
+        batch_size,
+        print_batches=True,
+        search_from_one_end=True,
+        stop_condition=(
+            lambda _, new_horizontal_pairs: bool(
+                _get_valid_tube_boxes_from_extents(
+                    x_key_pairs_valid,
+                    new_horizontal_pairs,
+                    vertical_extents,
+                    horizontal_extents,
+                )
+            )
+        )
+        if bounding_box_filtering
+        else None,
+    )
+
+    fig1 = plot_valid_lines(image, ordered_vertical_lines, x_key_pairs_valid)
+    fig2 = plot_valid_lines(image, ordered_horizontal_lines, y_key_pairs_valid)
 
     if len(x_key_pairs_valid) > 1:
         # Add to QC
@@ -267,12 +420,59 @@ def get_valid_tube_midpoint(
     if valid_line_filtering_method == "first":
         # Calculate midpoints for estimated ROI
         midpoint_x = choose_final_valid_midpoint(
-            x_key_pairs_valid, vertical_lines, x_pair_midpoints
+            x_key_pairs_valid, ordered_vertical_lines, x_pair_midpoints
         )
         midpoint_y = choose_final_valid_midpoint(
-            y_key_pairs_valid, horizontal_lines, y_pair_midpoints
+            y_key_pairs_valid, ordered_horizontal_lines, y_pair_midpoints
         )
         src_midpoint_pixel = (midpoint_x, midpoint_y)
+    elif valid_line_filtering_method == "bounding box":
+        valid_boxes = _get_valid_tube_boxes_from_extents(
+            x_key_pairs_valid,
+            y_key_pairs_valid,
+            vertical_extents,
+            horizontal_extents,
+        )
+
+        failure_flag = False
+        if len(valid_boxes) == 0:
+            print("No valid tube bounding boxes identified")
+            failure_flag = True
+            midpoint_x = choose_final_valid_midpoint(
+                x_key_pairs_valid, ordered_vertical_lines, x_pair_midpoints
+            )
+            midpoint_y = choose_final_valid_midpoint(
+                y_key_pairs_valid, ordered_horizontal_lines, y_pair_midpoints
+            )
+            src_midpoint_pixel = (midpoint_x, midpoint_y)
+        else:
+            if len(valid_boxes) > 1:
+                print(
+                    "More than one potential tube bounding box identified - using first"
+                )
+
+            ((vert_line_1_key, vert_line_2_key), (hor_line_1_key, hor_line_2_key)) = (
+                valid_boxes[0]
+            )
+            midpoint_x = choose_final_valid_midpoint(
+                [(vert_line_1_key, vert_line_2_key)],
+                ordered_vertical_lines,
+                x_pair_midpoints,
+            )
+            midpoint_y = choose_final_valid_midpoint(
+                [(hor_line_1_key, hor_line_2_key)],
+                ordered_horizontal_lines,
+                y_pair_midpoints,
+            )
+            src_midpoint_pixel = (midpoint_x, midpoint_y)
+
+            print("Bounding box lines:")
+            figa = plot_valid_lines(
+                image, ordered_vertical_lines, [(vert_line_1_key, vert_line_2_key)]
+            )
+            figb = plot_valid_lines(
+                image, ordered_horizontal_lines, [(hor_line_1_key, hor_line_2_key)]
+            )
 
     return (
         src_midpoint_pixel,
@@ -280,6 +480,7 @@ def get_valid_tube_midpoint(
         len(y_key_pairs_valid),
         fig1,
         fig2,
+        failure_flag,
     )
 
 
@@ -324,9 +525,13 @@ def transform_predicted_roi(model_filename, translated_mask):
     except Exception as e:
         print(f"Error loading model: {e}")
 
-    transformed_mask = cv2.warpPerspective(translated_mask, cv2.invert(loaded_model)[1], (translated_mask.shape[1], translated_mask.shape[0]))
+    transformed_mask = cv2.warpPerspective(
+        translated_mask,
+        cv2.invert(loaded_model)[1],
+        (translated_mask.shape[1], translated_mask.shape[0]),
+    )
 
-    #transformed_mask = img_as_ubyte(transformed_mask)
+    # transformed_mask = img_as_ubyte(transformed_mask)
 
     return transformed_mask
 

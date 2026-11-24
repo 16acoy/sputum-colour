@@ -1,6 +1,6 @@
 import cv2
 import matplotlib.pyplot as plt
-
+import numpy as np
 from sputum_colour.performance import monitored
 
 
@@ -15,7 +15,10 @@ def edge_detect(
     canny_aperture_size,
 ):
 
-    blurred = cv2.GaussianBlur(image, (blur_ksize, blur_ksize), 0)
+    blurred = cv2.bilateralFilter(image, d=9, sigmaColor=75, sigmaSpace=75)
+    blurred = cv2.bilateralFilter(blurred, d=9, sigmaColor=75, sigmaSpace=75)
+    # blurred = cv2.GaussianBlur(image, (blur_ksize, blur_ksize), 0)
+    #  blurred = cv2.GaussianBlur(blurred, (blur_ksize, blur_ksize), 0)
 
     if edge_detector_type == "Canny":
         if canny_L2gradient == None and canny_aperture_size == None:
@@ -66,23 +69,40 @@ def hough_detect_for_test_tube(
     hough_shape,
     rho,
     theta,
-    hough_threshold,
+    hough_line_threshold_vert_lines,
+    hough_line_threshold_hor_lines,
     min_line_length,
     max_line_gap,
     src_image,
 ):
 
     if hough_shape == "lines":
-        all_lines = cv2.HoughLinesP(
+        print("before finding hough lines")
+        vert_lines = cv2.HoughLinesP(
             edge_only_image,
             rho,
             theta,
-            hough_threshold,
+            hough_line_threshold_vert_lines,
             minLineLength=min_line_length,
             maxLineGap=max_line_gap,
         )
 
+        hor_lines = cv2.HoughLinesP(
+            edge_only_image,
+            rho,
+            theta,
+            hough_line_threshold_hor_lines,
+            minLineLength=min_line_length,
+            maxLineGap=max_line_gap,
+        )
+        print("after finding hough lines")
+
         src_copy = src_image.copy()
+        results = [lines for lines in [vert_lines, hor_lines] if lines is not None]
+        if results:
+            all_lines = np.vstack(results)
+        else:
+            all_lines = np.empty((0, 1, 4), dtype=np.int32)
 
         # Draw all hough lines
         for line in all_lines:
@@ -93,21 +113,29 @@ def hough_detect_for_test_tube(
         ax.imshow(cv2.cvtColor(src_copy, cv2.COLOR_BGR2RGB))
         ax.set_title("All hough lines Image")
 
-        if all_lines is not None:
-            lines_in_tube_mask = []
-            for line in all_lines:
+        lines_in_tube_mask_vert = []
+        if vert_lines is not None:
+            for line in vert_lines:
                 x1, y1, x2, y2 = line.tolist()
                 # Check if start and end of detected line are within rough target mask for test tube
                 if rough_mask[y1][x1] == 1 and rough_mask[y2][x2] == 1:
-                    lines_in_tube_mask.append(line)
+                    lines_in_tube_mask_vert.append(line)
                     cv2.line(
                         edge_only_image, (x1, y1), (x2, y2), (255, 0, 0), 3
                     )  # Draw lines to check
 
-            return lines_in_tube_mask, len(all_lines)
+        lines_in_tube_mask_hor = []
+        if hor_lines is not None:
+            for line in hor_lines:
+                x1, y1, x2, y2 = line.tolist()
+                # Check if start and end of detected line are within rough target mask for test tube
+                if rough_mask[y1][x1] == 1 and rough_mask[y2][x2] == 1:
+                    lines_in_tube_mask_hor.append(line)
+                    cv2.line(
+                        edge_only_image, (x1, y1), (x2, y2), (255, 0, 0), 3
+                    )  # Draw lines to check
 
-        else:
-            return None, 0
+        return lines_in_tube_mask_vert, lines_in_tube_mask_hor, len(all_lines)
 
     else:
         return None, 0

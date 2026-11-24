@@ -96,30 +96,38 @@ def main(
             ax.set_title("Registered Image")
 
         elif reg_method == "feature_detection":
-            (src_matches,
-            dst_matches,
-            num_keypoints,
-            avg_num_of_matches_per_dst_keypoint,
-            fig) = register_images.feature_match(src_image_grey_processed,
-                                                dst_image_grey_processed,
-                                                crop,
-                                                descriptor_type,
-                                                orb_fast_n,
-                                                orb_fast_threshold,
-                                                orb_harris_k,
-                                                filter_out_clumps,
-                                                clump_dist,
-                                                clump_num_close,
-                                                feature_location_constraint)
+            (
+                _,
+                _,
+                num_keypoints,
+                avg_num_of_matches_per_dst_keypoint,
+                fig,
+                transform_matrix,
+            ) = register_images.feature_match(
+                src_image_grey_processed,
+                dst_image_grey_processed,
+                crop,
+                descriptor_type,
+                orb_fast_n,
+                orb_fast_threshold,
+                orb_harris_k,
+                filter_out_clumps,
+                clump_dist,
+                clump_num_close,
+                feature_location_constraint,
+                seed,
+            )
 
+            valid_homography_flag = register_images.validate_homography(
+                transform_matrix, src_image.shape
+            )
+            print("Homography valid?: ", valid_homography_flag)
 
             # Projective transform of the COLOUR images
             transformed_image, transform_model = register_images.transform(
-                src_matches,
-                dst_matches,
+                transform_matrix,
                 src_image,
                 dst_image,
-                seed,
             )
 
         # Draw rough tube box onto transformed image for eval check
@@ -150,6 +158,7 @@ def main(
                     {
                         "num_keypoints": num_keypoints,
                         "avg_num_of_matches_per_target_keypoint": avg_num_of_matches_per_dst_keypoint,
+                        "valid_homography_flag": valid_homography_flag,
                     }
                 ]
             )

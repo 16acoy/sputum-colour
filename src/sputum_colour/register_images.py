@@ -3,7 +3,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from skimage.feature import ORB, match_descriptors, plot_matched_features
 from skimage.measure import ransac
-from skimage.transform import ProjectiveTransform, warp
+from skimage.transform import AffineTransform, ProjectiveTransform, warp
 from skimage import util
 from skimage.util import img_as_ubyte
 from skimage.morphology import dilation, closing
@@ -32,17 +32,19 @@ def detect_features(
         }
 
         # Detect features and descriptors - reduce fast_threshold if none found
-        for tries in range(3):
+        for tries in range(4):
             try:
                 orb = ORB(n_keypoints=250, **orb_params)
                 orb.detect_and_extract(image)
+                break  # TODO check
             except RuntimeError:
-                orb_params['fast_threshold'] -= 0.01
+                orb_params["fast_threshold"] -= 0.01
 
         keypoints = orb.keypoints
         descriptors = orb.descriptors
 
-        if len(keypoints) == 0:
+        if type(keypoints) is not np.ndarray:  # None
+            print("oh no - no keypoints in this cell!")
             pass
             # Fallback to failure if needed??
 
@@ -50,6 +52,7 @@ def detect_features(
         pass
 
     return descriptors, keypoints
+
 
 def remove_clumps(keypoints, descriptors, dist, num_close):
     not_valid_indices = set()
@@ -59,11 +62,7 @@ def remove_clumps(keypoints, descriptors, dist, num_close):
             not_valid_indices.add(index)
 
     valid_indices = np.array(
-        [
-            index
-            for index in range(len(keypoints))
-            if index not in not_valid_indices
-        ],
+        [index for index in range(len(keypoints)) if index not in not_valid_indices],
         dtype=int,
     )
     valid_keypoints = keypoints[valid_indices]
@@ -90,6 +89,60 @@ def match_features(src_descriptors, dst_descriptors, src_keypoints, dst_keypoint
     return src_matches, dst_matches, matches, avg_num_of_matches_per_dst_keypoint
 
 
+def _estimate_missing_keypoint(
+    valid_src_keypoints,
+    missing_row,
+    missing_col,
+    ranges_y,
+    ranges_x,
+    split_y,
+    split_x,
+):
+    # Use ONLY valid ransac KPs to estimate position of missing marker for correct cell
+    vertical_neighbor_columns = []
+    for neighbor_row in (missing_row - 1, missing_row + 1):
+        if 0 <= neighbor_row < split_y:
+            neighbor_y0, neighbor_y1 = ranges_y[neighbor_row]
+            neighbor_x0, neighbor_x1 = ranges_x[missing_col]
+            in_neighbor = (
+                (valid_src_keypoints[:, 0] >= neighbor_y0)
+                & (valid_src_keypoints[:, 0] < neighbor_y1)
+                & (valid_src_keypoints[:, 1] >= neighbor_x0)
+                & (valid_src_keypoints[:, 1] < neighbor_x1)
+            )
+            if np.any(in_neighbor):
+                vertical_neighbor_columns.append(
+                    np.mean(valid_src_keypoints[in_neighbor, 1])
+                )
+
+    horizontal_neighbor_rows = []
+    for neighbor_col in (missing_col - 1, missing_col + 1):
+        if 0 <= neighbor_col < split_x:
+            neighbor_y0, neighbor_y1 = ranges_y[missing_row]
+            neighbor_x0, neighbor_x1 = ranges_x[neighbor_col]
+            in_neighbor = (
+                (valid_src_keypoints[:, 0] >= neighbor_y0)
+                & (valid_src_keypoints[:, 0] < neighbor_y1)
+                & (valid_src_keypoints[:, 1] >= neighbor_x0)
+                & (valid_src_keypoints[:, 1] < neighbor_x1)
+            )
+            if np.any(in_neighbor):
+                horizontal_neighbor_rows.append(
+                    np.mean(valid_src_keypoints[in_neighbor, 0])
+                )
+
+    if not vertical_neighbor_columns or not horizontal_neighbor_rows:
+        raise ValueError(
+            "Cannot infer the missing source feature: RANSAC inliers "
+            "are missing from adjacent clumps"
+        )
+
+    # Assign estimated marker position as a pseudo_keypoint
+    estimated_col = np.mean(vertical_neighbor_columns)
+    estimated_row = np.mean(horizontal_neighbor_rows)
+    return np.array([[estimated_row, estimated_col]], dtype=valid_src_keypoints.dtype)
+
+
 @monitored
 def check_feature_matches(src_image, dst_image, matches, src_keypoints, dst_keypoints):
 
@@ -113,12 +166,12 @@ def check_feature_matches(src_image, dst_image, matches, src_keypoints, dst_keyp
 @monitored
 def compute_transformation(src_matches, dst_matches, seed):
     inlier_votes = np.zeros(len(src_matches), dtype=np.uint8)
-    for ransac_seed in (seed, seed + 5, seed + 10, seed + 15, seed+20):
+    for ransac_seed in (seed, seed + 5, seed + 10, seed + 15, seed + 20):
         _, inliers = ransac(
             (src_matches, dst_matches),
             ProjectiveTransform,
             min_samples=4,
-            residual_threshold=8,
+            residual_threshold=20,
             max_trials=2000,
             rng=ransac_seed,
         )
@@ -128,12 +181,12 @@ def compute_transformation(src_matches, dst_matches, seed):
             )
         inlier_votes += np.asarray(inliers, dtype=np.uint8)
 
-    inliers = inlier_votes >= 3
+    inliers = inlier_votes >= 2
     inlier_src_matches = src_matches[inliers]
     inlier_dst_matches = dst_matches[inliers]
     if len(inlier_src_matches) < 4:
         raise ValueError(
-            "At least four correspondences must be inliers in 3 or more "
+            "At least four correspondences must be inliers in 2 or more "
             "RANSAC runs to estimate a homography"
         )
 
@@ -180,6 +233,7 @@ def pre_process_image(image):
 
     return blurred
 
+
 @monitored
 def feature_match(
     src_image,
@@ -193,6 +247,7 @@ def feature_match(
     clump_dist,
     clump_num_close,
     feature_location_constraint,
+    seed=16,
 ):
 
     if crop != None:
@@ -215,8 +270,12 @@ def feature_match(
         )
 
         if filter_out_clumps:
-            src_keypoints_valid, src_descriptors_valid = remove_clumps(src_keypoints, src_descriptors, clump_dist, clump_num_close)
-            dst_keypoints_valid, dst_descriptors_valid = remove_clumps(dst_keypoints, dst_descriptors, clump_dist, clump_num_close)
+            src_keypoints_valid, src_descriptors_valid = remove_clumps(
+                src_keypoints, src_descriptors, clump_dist, clump_num_close
+            )
+            dst_keypoints_valid, dst_descriptors_valid = remove_clumps(
+                dst_keypoints, dst_descriptors, clump_dist, clump_num_close
+            )
         else:
             src_keypoints_valid = src_keypoints
             src_descriptors_valid = src_descriptors
@@ -229,7 +288,10 @@ def feature_match(
 
         src_matches, dst_matches, matches, avg_num_of_matches_per_dst_keypoint = (
             match_features(
-                src_descriptors_valid, dst_descriptors_valid, src_keypoints_valid, shifted_dst_keypoints_valid
+                src_descriptors_valid,
+                dst_descriptors_valid,
+                src_keypoints_valid,
+                shifted_dst_keypoints_valid,
             )
         )
 
@@ -256,8 +318,8 @@ def feature_match(
         src_keypoint_clumps = []
         dst_keypoint_clumps = []
 
-        for y0, y1 in ranges_y:
-            for x0, x1 in ranges_x:
+        for cell_row, (y0, y1) in enumerate(ranges_y):
+            for cell_col, (x0, x1) in enumerate(ranges_x):
                 src_cell = src_image[int(y0) : int(y1), int(x0) : int(x1)]
                 dst_cell = cropped_dst_image[int(y0) : int(y1), int(x0) : int(x1)]
 
@@ -268,6 +330,7 @@ def feature_match(
                     orb_fast_threshold,
                     orb_harris_k,
                 )
+
                 dst_cell_descriptors, dst_cell_keypoints = detect_features(
                     descriptor_type,
                     dst_cell,
@@ -276,41 +339,65 @@ def feature_match(
                     orb_harris_k,
                 )
 
-                src_descriptor_clumps.append(src_cell_descriptors)
-                dst_descriptor_clumps.append(dst_cell_descriptors)
-                src_keypoint_clumps.append(src_cell_keypoints + [int(y0), int(x0)])
                 dst_keypoint_clumps.append(dst_cell_keypoints + [int(y0), int(x0)])
+                dst_descriptor_clumps.append(dst_cell_descriptors)
+                if type(src_cell_keypoints) is np.ndarray:
+                    src_keypoint_clumps.append(src_cell_keypoints + [int(y0), int(x0)])
+                    src_descriptor_clumps.append(src_cell_descriptors)
 
         src_descriptors = np.concatenate(src_descriptor_clumps, axis=0)
         dst_descriptors = np.concatenate(dst_descriptor_clumps, axis=0)
         src_keypoints = np.concatenate(src_keypoint_clumps, axis=0)
         dst_keypoints = np.concatenate(dst_keypoint_clumps, axis=0)
 
-        print('num source keypoints: ', len(src_keypoints))
-
+        print("num source keypoints: ", len(src_keypoints))
 
         if filter_out_clumps:
-            src_keypoints_valid, src_descriptors_valid = remove_clumps(src_keypoints, src_descriptors, clump_dist, clump_num_close)
-            dst_keypoints_valid, dst_descriptors_valid = remove_clumps(dst_keypoints, dst_descriptors, clump_dist, clump_num_close)
+            src_keypoints_valid, src_descriptors_valid = remove_clumps(
+                src_keypoints, src_descriptors, clump_dist, clump_num_close
+            )
+            dst_keypoints_valid, dst_descriptors_valid = remove_clumps(
+                dst_keypoints, dst_descriptors, clump_dist, clump_num_close
+            )
         else:
             src_keypoints_valid = src_keypoints
             src_descriptors_valid = src_descriptors
             dst_keypoints_valid = dst_keypoints
             dst_descriptors_valid = dst_descriptors
 
-        print('num source keypoints after clump filtering: ', len(src_keypoints))
-
-        all_matches = []
-        all_avgs = []
-
-        for y0, y1 in ranges_y:
-            for x0, x1 in ranges_x:
+        # Check for any cells with no keypoints present
+        empty_src_cells = []
+        for cell_row, (y0, y1) in enumerate(ranges_y):
+            for cell_col, (x0, x1) in enumerate(ranges_x):
                 src_indices = np.flatnonzero(
                     (src_keypoints_valid[:, 0] >= y0)
                     & (src_keypoints_valid[:, 0] < y1)
                     & (src_keypoints_valid[:, 1] >= x0)
                     & (src_keypoints_valid[:, 1] < x1)
                 )
+                if len(src_indices) == 0:
+                    empty_src_cells.append((cell_row, cell_col))
+
+        print("num source keypoints after clump filtering: ", len(src_keypoints))
+
+        all_matches = []
+        all_avgs = []
+
+        # Match features for non-empty cells using descriptor similarity
+        for cell_row, (y0, y1) in enumerate(ranges_y):
+            for cell_col, (x0, x1) in enumerate(ranges_x):
+                print("new cell")
+                if (cell_row, cell_col) in empty_src_cells:
+                    print(cell_row, cell_col, " is empty!")
+                    continue
+
+                src_indices = np.flatnonzero(
+                    (src_keypoints_valid[:, 0] >= y0)
+                    & (src_keypoints_valid[:, 0] < y1)
+                    & (src_keypoints_valid[:, 1] >= x0)
+                    & (src_keypoints_valid[:, 1] < x1)
+                )
+
                 dst_indices = np.flatnonzero(
                     (dst_keypoints_valid[:, 0] >= y0)
                     & (dst_keypoints_valid[:, 0] < y1)
@@ -337,6 +424,110 @@ def feature_match(
                 )
                 all_avgs.append(avg_num_of_matches_per_dst_keypoint)
 
+        # Check if exactly one cell with no KPs
+        if len(empty_src_cells) == 1:
+            missing_row, missing_col = empty_src_cells[0]
+            if not all_matches:
+                raise ValueError(
+                    "Cannot infer the missing source feature: no matches were "
+                    "found in the other clumps"
+                )
+
+            # Combine main matches from all cells
+            matches = np.concatenate(all_matches, axis=0)
+            matched_src_keypoints = src_keypoints_valid[matches[:, 0]]
+            matched_dst_keypoints = dst_keypoints_valid[matches[:, 1]] + [
+                crop[0][0],
+                crop[1][0],
+            ]
+            if len(matched_src_keypoints) < 3:
+                raise ValueError(
+                    "Cannot infer the missing source feature: at least three "
+                    "matches are required for affine RANSAC"
+                )
+
+            # Compute affine ransac with known KPs to estimate which are valid black markers
+            _, ransac_inliers = ransac(
+                (matched_src_keypoints, matched_dst_keypoints),
+                AffineTransform,
+                min_samples=3,
+                residual_threshold=20,
+                max_trials=2000,
+                rng=0,
+            )
+            if ransac_inliers is None or np.count_nonzero(ransac_inliers) < 3:
+                raise ValueError(
+                    "Cannot infer the missing source feature: affine RANSAC "
+                    "found fewer than three valid matches"
+                )
+
+            valid_src_keypoints = matched_src_keypoints[ransac_inliers]
+            pseudo_keypoint = _estimate_missing_keypoint(
+                valid_src_keypoints,
+                missing_row,
+                missing_col,
+                ranges_y,
+                ranges_x,
+                split_y,
+                split_x,
+            )
+
+            # Assign arbitrary other src descriptor value as the descriptor for the pseudo_keypoint
+            if len(src_descriptors_valid):
+                pseudo_descriptor = src_descriptors_valid[:1]
+            elif len(src_descriptors):
+                pseudo_descriptor = src_descriptors[:1]
+            else:
+                raise ValueError(
+                    "Cannot create a pseudo-feature because no source "
+                    "descriptors were detected"
+                )
+
+            # Find target image keypoints in corresponding cell
+            missing_y0, missing_y1 = ranges_y[missing_row]
+            missing_x0, missing_x1 = ranges_x[missing_col]
+            dst_indices = np.flatnonzero(
+                (dst_keypoints_valid[:, 0] >= missing_y0)
+                & (dst_keypoints_valid[:, 0] < missing_y1)
+                & (dst_keypoints_valid[:, 1] >= missing_x0)
+                & (dst_keypoints_valid[:, 1] < missing_x1)
+            )
+            if not len(dst_indices):
+                raise ValueError(
+                    "Cannot match the inferred source feature because the "
+                    "corresponding destination clump has no keypoints"
+                )
+
+            # Re-match the pseudo keypoint to the best target image keypoint
+            pseudo_index = len(src_keypoints_valid)
+            _, _, pseudo_matches, pseudo_avg = match_features(
+                pseudo_descriptor,
+                dst_descriptors_valid[dst_indices],
+                pseudo_keypoint,
+                dst_keypoints_valid[dst_indices],
+            )
+            if not len(pseudo_matches):
+                raise ValueError(
+                    "No destination feature matched the inferred source feature"
+                )
+
+            # Update keypoints, descriptors, and matches to include pseudo-keypoint + its match
+            src_descriptors_valid = np.concatenate(
+                (src_descriptors_valid, pseudo_descriptor), axis=0
+            )
+            src_keypoints_valid = np.concatenate(
+                (src_keypoints_valid, pseudo_keypoint), axis=0
+            )
+            all_matches.append(
+                np.column_stack(
+                    (
+                        np.full(len(pseudo_matches), pseudo_index, dtype=int),
+                        dst_indices[pseudo_matches[:, 1]],
+                    )
+                )
+            )
+            all_avgs.append(pseudo_avg)
+
         matches = np.concatenate(all_matches, axis=0)
 
         src_matches = src_keypoints_valid[matches[:, 0]]
@@ -345,8 +536,130 @@ def feature_match(
 
         avg_num_of_matches_per_dst_keypoint = sum(all_avgs) / len(all_avgs)
 
+    # Compute ProjectiveTransform using inliers
+    transform_matrix, inliers, inlier_matches = compute_transformation(
+        src_matches, dst_matches, seed
+    )
+
+    print("First projective transform before checking for need of a pseudo-kp")
+    check_feature_matches(
+        src_image, dst_image, inlier_matches, src_matches, dst_matches
+    )
+
+    if feature_location_constraint is not None:
+        split_x, split_y = feature_location_constraint
+        empty_projective_cells = []
+        for cell_row, (y0, y1) in enumerate(ranges_y):
+            for cell_col, (x0, x1) in enumerate(ranges_x):
+                in_cell = (
+                    (src_matches[inliers, 0] >= y0)
+                    & (src_matches[inliers, 0] < y1)
+                    & (src_matches[inliers, 1] >= x0)
+                    & (src_matches[inliers, 1] < x1)
+                )
+                if not np.any(in_cell):
+                    empty_projective_cells.append((cell_row, cell_col))
+
+        # Check here whether any cells with no projective ransac matches
+        if len(empty_projective_cells) == 1:
+            missing_row, missing_col = empty_projective_cells[0]
+            pseudo_keypoint = _estimate_missing_keypoint(
+                src_matches[inliers],
+                missing_row,
+                missing_col,
+                ranges_y,
+                ranges_x,
+                split_y,
+                split_x,
+            )
+
+            print("psuedo-kp added at ", pseudo_keypoint)
+
+            if len(src_descriptors_valid):
+                pseudo_descriptor = src_descriptors_valid[:1]
+            elif len(src_descriptors):
+                pseudo_descriptor = src_descriptors[:1]
+            else:
+                raise ValueError(
+                    "Cannot create a pseudo-feature because no source "
+                    "descriptors were detected"
+                )
+
+            missing_y0, missing_y1 = ranges_y[missing_row]
+            missing_x0, missing_x1 = ranges_x[missing_col]
+            dst_indices = np.flatnonzero(
+                (dst_keypoints_valid[:, 0] >= missing_y0)
+                & (dst_keypoints_valid[:, 0] < missing_y1)
+                & (dst_keypoints_valid[:, 1] >= missing_x0)
+                & (dst_keypoints_valid[:, 1] < missing_x1)
+            )
+            if not len(dst_indices):
+                raise ValueError(
+                    "Cannot match the inferred source feature because the "
+                    "corresponding destination clump has no keypoints"
+                )
+
+            # Re-match the pseudo keypoint to the best target image keypoint
+            _, _, pseudo_matches, pseudo_avg = match_features(
+                pseudo_descriptor,
+                dst_descriptors_valid[dst_indices],
+                pseudo_keypoint,
+                dst_keypoints_valid[dst_indices],
+            )
+            if not len(pseudo_matches):
+                raise ValueError(
+                    "No destination feature matched the inferred source feature"
+                )
+            else:
+                print("Pseudo-kp successfully matched by descriptor")
+
+            print("Any by desc match after adding pseudo-kp?:")
+            check_feature_matches(
+                src_image,
+                dst_image,
+                pseudo_matches,
+                pseudo_keypoint,
+                dst_keypoints_valid[dst_indices],
+            )
+
+            pseudo_index = len(src_keypoints_valid)
+            src_descriptors_valid = np.concatenate(
+                (src_descriptors_valid, pseudo_descriptor), axis=0
+            )
+            src_keypoints_valid = np.concatenate(
+                (src_keypoints_valid, pseudo_keypoint), axis=0
+            )
+            matches = np.concatenate(
+                (
+                    matches,
+                    np.column_stack(
+                        (
+                            np.full(len(pseudo_matches), pseudo_index, dtype=int),
+                            dst_indices[pseudo_matches[:, 1]],
+                        )
+                    ),
+                ),
+                axis=0,
+            )
+            src_matches = src_keypoints_valid[matches[:, 0]]
+            dst_matches = shifted_dst_keypoints_valid[matches[:, 1]]
+
+            if all_avgs:
+                all_avgs.append(pseudo_avg)
+                avg_num_of_matches_per_dst_keypoint = sum(all_avgs) / len(all_avgs)
+
+            transform_matrix, inliers, inlier_matches = compute_transformation(
+                src_matches, dst_matches, seed
+            )
+
+    print("The original matches: ")
     fig = check_feature_matches(
         src_image, dst_image, matches, src_keypoints_valid, shifted_dst_keypoints_valid
+    )
+
+    print("Final projective transform matches")
+    check_feature_matches(
+        src_image, dst_image, inlier_matches, src_matches, dst_matches
     )
 
     return (
@@ -355,24 +668,122 @@ def feature_match(
         len(src_keypoints_valid),
         avg_num_of_matches_per_dst_keypoint,
         fig,
+        transform_matrix,
     )
+
+
+def check_projective_denominator(H, image_shape):
+
+    h, w = image_shape[:2]
+
+    corners = np.array([[0, 0, 1], [w, 0, 1], [w, h, 1], [0, h, 1]])
+
+    denominator = corners @ H[2, :]
+
+    print("Corner denominators:", denominator)
+
+    crosses_infinity = denominator.min() <= 0 <= denominator.max()
+
+    print("Crosses line at infinity:", crosses_infinity)
+
+    return denominator
+
+
+def check_transformed_corners(H, image_shape):
+
+    h, w = image_shape[:2]
+
+    corners = np.float32([[0, 0], [w, 0], [w, h], [0, h]]).reshape(-1, 1, 2)
+
+    transformed = cv2.perspectiveTransform(corners, H).reshape(-1, 2)
+
+    print("Original corners:")
+    print(corners.reshape(-1, 2))
+
+    print("\nTransformed corners:")
+    print(transformed)
+
+    return transformed
+
+
+def check_image_coverage(H, image_shape):
+
+    h, w = image_shape[:2]
+
+    # Create a mask covering the source image
+    source_mask = np.ones((h, w), dtype=np.uint8)
+
+    # Transform the mask
+    warped_mask = cv2.warpPerspective(source_mask, H, (w, h))
+
+    coverage = np.count_nonzero(warped_mask) / (w * h)
+
+    print(f"Image coverage: {coverage:.3f}")
+
+    if coverage <= 0.73:
+        return False
+
+    return True
+
+
+def validate_homography(H, image_shape):
+
+    h, w = image_shape[:2]
+
+    # 1. Matrix validity
+    if not np.all(np.isfinite(H)):
+        return False
+
+    if abs(np.linalg.det(H)) < 1e-12:
+        return False
+
+    print("passed matrix validity")
+
+    # 2. Projective denominator
+    denominators = check_projective_denominator(H, image_shape)
+
+    if denominators.min() <= 0 <= denominators.max():
+        return False
+
+    print("passed projective denom")
+
+    # 3. Transformed corners
+    corners = check_transformed_corners(H, image_shape)
+
+    if not np.all(np.isfinite(corners)):
+        return False
+
+    print("passed transformed corners")
+
+    # 4. Convexity
+    contour = corners.astype(np.float32)
+
+    if not cv2.isContourConvex(contour):
+        return False
+
+    print("passed convexity")
+
+    # 5. Area ratio
+    area = cv2.contourArea(contour)
+    area_ratio = area / (w * h)
+
+    if area_ratio < 0.1 or area_ratio > 10:
+        return False
+
+    print("passed area ratio")
+
+    # 6. Black area check
+    if check_image_coverage(H, image_shape) == False:
+        return False
+
+    print("passed black area check")
+
+    return True
 
 
 @monitored
-def transform(src_matches, dst_matches, src_image, dst_image, seed):
+def transform(transform_matrix, src_image, dst_image):
     """Transforms the COLOUR image using the defined projective transform model"""
-    transform_matrix, inliers, inlier_matches = compute_transformation(
-        src_matches, dst_matches, seed
-    )
-
-    check_feature_matches(
-        src_image,
-        dst_image,
-        inlier_matches,
-        src_matches,
-        dst_matches,
-    )
-
     transformed_image = transform_image(transform_matrix, src_image, dst_image)
 
     fig, ax = plt.subplots()

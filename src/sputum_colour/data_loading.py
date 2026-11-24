@@ -254,8 +254,9 @@ def get_region_mask(target_image, vertices_df_row, num_regions=1):
 
 
 @monitored
-def data_collection():
+def data_collection(task="roi_extraction"):
     paths_df = pd.read_csv("../files/paths.csv")
+
     target_image_path = paths_df[paths_df["path_type"] == "target_image_raw"].iloc[0][
         "path"
     ]
@@ -264,16 +265,33 @@ def data_collection():
     # Get resolution of image
     h_target, w_target, channels = dst_image.shape
 
-    # Get all images used for ROI extraction
-    rg_photos_path = paths_df[paths_df["path_type"] == "rg_photos"].iloc[0]["path"]
-    jm_photos_path = paths_df[paths_df["path_type"] == "jm_photos"].iloc[0]["path"]
-    qub_photos_path = paths_df[paths_df["path_type"] == "qub_photos"].iloc[0]["path"]
+    if task == "roi_extraction":
+        # Get all images used for ROI extraction
+        rg_photos_path = paths_df[paths_df["path_type"] == "rg_photos"].iloc[0]["path"]
+        jm_photos_path = paths_df[paths_df["path_type"] == "jm_photos"].iloc[0]["path"]
+        qub_photos_path = paths_df[paths_df["path_type"] == "qub_photos"].iloc[0][
+            "path"
+        ]
 
-    # Access images, metadata + reindex image files for downstream storage/processing
+        # Access images, metadata + reindex image files for downstream storage/processing
+        all_paths = [rg_photos_path, jm_photos_path, qub_photos_path]
+        all_sites = ["mcr_clinic", "mcr_lab", "qub_lab"]
+        all_photographers = ["Rachel Gyte", "Jemima Moses", "Gisli Einarsson"]
 
-    all_paths = [rg_photos_path, jm_photos_path, qub_photos_path]
-    all_sites = ["mcr_clinic", "mcr_lab", "qub_lab"]
-    all_photographers = ["Rachel Gyte", "Jemima Moses", "Gisli Einarsson"]
+    elif task == "check_sample_overlap":
+        # Get all images used for ROI extraction
+        jm_photos_path = paths_df[paths_df["path_type"] == "jm_photos"].iloc[0]["path"]
+        qub_photos_path_1 = paths_df[paths_df["path_type"] == "qub_photos"].iloc[0][
+            "path"
+        ]
+        qub_photos_path_2 = paths_df[paths_df["path_type"] == "qub_photos_2"].iloc[0][
+            "path"
+        ]
+
+        # Access images, metadata + reindex image files for downstream storage/processing
+        all_paths = [jm_photos_path, qub_photos_path_1, qub_photos_path_2]
+        all_sites = ["mcr_lab", "qub_lab", "qub_lab"]
+        all_photographers = ["Jemima Moses", "Gisli Einarsson", "Gisli Einarsson"]
 
     all_files = []
     all_metadata = {}
