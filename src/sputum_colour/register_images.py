@@ -8,6 +8,7 @@ from skimage import util
 from skimage.util import img_as_ubyte
 from skimage.morphology import dilation, closing
 
+from sputum_colour import roi_logging
 from sputum_colour.performance import monitored
 
 
@@ -19,6 +20,8 @@ def detect_features(
     orb_fast_threshold,
     orb_harris_k,
 ):
+
+    warning = False
 
     if descriptor_type == "ORB":
         orb_params = {
@@ -44,14 +47,14 @@ def detect_features(
         descriptors = orb.descriptors
 
         if type(keypoints) is not np.ndarray:  # None
-            print("oh no - no keypoints in this cell!")
-            pass
-            # Fallback to failure if needed??
+            warning = True
 
     elif descriptor_type == "SIFT" or descriptor_type == "SURF":
-        pass
+        raise roi_logging.ROIPipelineError(
+            "Feature detection only supported for ORB descriptors."
+        )
 
-    return descriptors, keypoints
+    return descriptors, keypoints, warning
 
 
 def remove_clumps(keypoints, descriptors, dist, num_close):
@@ -165,6 +168,7 @@ def check_feature_matches(src_image, dst_image, matches, src_keypoints, dst_keyp
 
 @monitored
 def compute_transformation(src_matches, dst_matches, seed):
+    warnings_list = []
     inlier_votes = np.zeros(len(src_matches), dtype=np.uint8)
     for ransac_seed in (seed, seed + 5, seed + 10, seed + 15, seed + 20):
         _, inliers = ransac(
@@ -176,32 +180,42 @@ def compute_transformation(src_matches, dst_matches, seed):
             rng=ransac_seed,
         )
         if inliers is None or len(inliers) != len(src_matches):
-            raise RuntimeError(
-                f"RANSAC with seed {ransac_seed} did not return a valid inlier mask"
+            warnings_list.append(
+                (
+                    "Error",
+                    f"RANSAC with seed {ransac_seed} did not return a valid inlier mask",
+                )
             )
+            return None, None, None, warnings_list
+
         inlier_votes += np.asarray(inliers, dtype=np.uint8)
 
     inliers = inlier_votes >= 2
     inlier_src_matches = src_matches[inliers]
     inlier_dst_matches = dst_matches[inliers]
     if len(inlier_src_matches) < 4:
-        raise ValueError(
-            "At least four correspondences must be inliers in 2 or more "
-            "RANSAC runs to estimate a homography"
+        warnings_list.append(
+            (
+                "Error",
+                "At least four correspondences must be inliers in 2 or more RANSAC runs to estimate a homography",
+            )
         )
+        return None, None, None, warnings_list
 
     inlier_indices = np.flatnonzero(inliers)
     inlier_matches = np.column_stack((inlier_indices, inlier_indices))
-    print("num of consensus ransac inlier keypoints: ", len(inlier_matches))
 
     cv_src_inliers = inlier_src_matches[:, [1, 0]].astype(np.float32)
     cv_dst_inliers = inlier_dst_matches[:, [1, 0]].astype(np.float32)
 
     Hmatrix, mask = cv2.findHomography(cv_src_inliers, cv_dst_inliers, method=0)
     if Hmatrix is None:
-        raise RuntimeError("Could not estimate a homography from consensus inliers")
+        warnings_list.append(
+            ("Error", "Could not estimate a homography from consensus inliers")
+        )
+        return None, None, None, warnings_list
 
-    return Hmatrix, inliers, inlier_matches
+    return Hmatrix, inliers, inlier_matches, warnings_list
 
 
 @monitored
@@ -250,10 +264,16 @@ def feature_match(
     seed=16,
 ):
 
+    warnings_list = []
+
     if crop != None:
         cropped_dst_image = util.crop(dst_image, crop)
 
     if feature_location_constraint == None:
+        raise roi_logging.ROIPipelineError(
+            "Feature matching not supported without feature_location_constraint set to (2,2)."
+        )
+
         src_descriptors, src_keypoints = detect_features(
             descriptor_type,
             src_image,
@@ -296,6 +316,11 @@ def feature_match(
         )
 
     else:
+        if feature_location_constraint != (2, 2):
+            raise roi_logging.ROIPipelineError(
+                "Feature matching not supported without feature_location_constraint set to (2,2)."
+            )
+
         # feature_location_constraint contains (split_x, split_y) where split__ is the number of sections to split each axis of the image into
         split_x = feature_location_constraint[0]
         cell_size_x = src_image.shape[1] / split_x
@@ -323,21 +348,32 @@ def feature_match(
                 src_cell = src_image[int(y0) : int(y1), int(x0) : int(x1)]
                 dst_cell = cropped_dst_image[int(y0) : int(y1), int(x0) : int(x1)]
 
-                src_cell_descriptors, src_cell_keypoints = detect_features(
+                src_cell_descriptors, src_cell_keypoints, warning = detect_features(
                     descriptor_type,
                     src_cell,
                     orb_fast_n,
                     orb_fast_threshold,
                     orb_harris_k,
                 )
+                if warning == True:
+                    warnings_list.append(
+                        (
+                            "Warning",
+                            f"No ORB keypoints could be identified in cell {cell_row}, {cell_col}",
+                        )
+                    )
 
-                dst_cell_descriptors, dst_cell_keypoints = detect_features(
+                dst_cell_descriptors, dst_cell_keypoints, warning = detect_features(
                     descriptor_type,
                     dst_cell,
                     orb_fast_n,
                     orb_fast_threshold,
                     orb_harris_k,
                 )
+                if warning == True:
+                    raise roi_logging.ROIPipelineError(
+                        f"No ORB keypoints could be identified in cell {cell_row}, {cell_col} for target image!"
+                    )
 
                 dst_keypoint_clumps.append(dst_cell_keypoints + [int(y0), int(x0)])
                 dst_descriptor_clumps.append(dst_cell_descriptors)
@@ -350,8 +386,6 @@ def feature_match(
         src_keypoints = np.concatenate(src_keypoint_clumps, axis=0)
         dst_keypoints = np.concatenate(dst_keypoint_clumps, axis=0)
 
-        print("num source keypoints: ", len(src_keypoints))
-
         if filter_out_clumps:
             src_keypoints_valid, src_descriptors_valid = remove_clumps(
                 src_keypoints, src_descriptors, clump_dist, clump_num_close
@@ -360,6 +394,13 @@ def feature_match(
                 dst_keypoints, dst_descriptors, clump_dist, clump_num_close
             )
         else:
+            warnings_list.append(
+                (
+                    "Warning",
+                    "Feature matching not recommended without setting filter_out_clumps.",
+                )
+            )
+
             src_keypoints_valid = src_keypoints
             src_descriptors_valid = src_descriptors
             dst_keypoints_valid = dst_keypoints
@@ -377,8 +418,6 @@ def feature_match(
                 )
                 if len(src_indices) == 0:
                     empty_src_cells.append((cell_row, cell_col))
-
-        print("num source keypoints after clump filtering: ", len(src_keypoints))
 
         all_matches = []
         all_avgs = []
@@ -428,10 +467,13 @@ def feature_match(
         if len(empty_src_cells) == 1:
             missing_row, missing_col = empty_src_cells[0]
             if not all_matches:
-                raise ValueError(
-                    "Cannot infer the missing source feature: no matches were "
-                    "found in the other clumps"
+                warnings_list.append(
+                    (
+                        "Error",
+                        "Cannot infer the missing source feature: no matches were found in the other clumps",
+                    )
                 )
+                return (None, None, None, None, None, None, warnings_list)
 
             # Combine main matches from all cells
             matches = np.concatenate(all_matches, axis=0)
@@ -441,10 +483,13 @@ def feature_match(
                 crop[1][0],
             ]
             if len(matched_src_keypoints) < 3:
-                raise ValueError(
-                    "Cannot infer the missing source feature: at least three "
-                    "matches are required for affine RANSAC"
+                warnings_list.append(
+                    (
+                        "Error",
+                        "Cannot infer the missing source feature: at least three matches are required for affine RANSAC",
+                    )
                 )
+                return (None, None, None, None, None, None, warnings_list)
 
             # Compute affine ransac with known KPs to estimate which are valid black markers
             _, ransac_inliers = ransac(
@@ -456,10 +501,13 @@ def feature_match(
                 rng=0,
             )
             if ransac_inliers is None or np.count_nonzero(ransac_inliers) < 3:
-                raise ValueError(
-                    "Cannot infer the missing source feature: affine RANSAC "
-                    "found fewer than three valid matches"
+                warnings_list.append(
+                    (
+                        "Error",
+                        "Cannot infer the missing source feature: affine RANSAC found fewer than three valid matches",
+                    )
                 )
+                return (None, None, None, None, None, None, warnings_list)
 
             valid_src_keypoints = matched_src_keypoints[ransac_inliers]
             pseudo_keypoint = _estimate_missing_keypoint(
@@ -478,10 +526,13 @@ def feature_match(
             elif len(src_descriptors):
                 pseudo_descriptor = src_descriptors[:1]
             else:
-                raise ValueError(
-                    "Cannot create a pseudo-feature because no source "
-                    "descriptors were detected"
+                warnings_list.append(
+                    (
+                        "Error",
+                        "Cannot create a pseudo-feature because no source descriptors were detected",
+                    )
                 )
+                return (None, None, None, None, None, None, warnings_list)
 
             # Find target image keypoints in corresponding cell
             missing_y0, missing_y1 = ranges_y[missing_row]
@@ -493,10 +544,13 @@ def feature_match(
                 & (dst_keypoints_valid[:, 1] < missing_x1)
             )
             if not len(dst_indices):
-                raise ValueError(
-                    "Cannot match the inferred source feature because the "
-                    "corresponding destination clump has no keypoints"
+                warnings_list.append(
+                    (
+                        "Error",
+                        "Cannot match the inferred source feature because the corresponding destination clump has no keypoints",
+                    )
                 )
+                return (None, None, None, None, None, None, warnings_list)
 
             # Re-match the pseudo keypoint to the best target image keypoint
             pseudo_index = len(src_keypoints_valid)
@@ -507,9 +561,13 @@ def feature_match(
                 dst_keypoints_valid[dst_indices],
             )
             if not len(pseudo_matches):
-                raise ValueError(
-                    "No destination feature matched the inferred source feature"
+                warnings_list.append(
+                    (
+                        "Error",
+                        "No destination feature matched the inferred source feature",
+                    )
                 )
+                return (None, None, None, None, None, None, warnings_list)
 
             # Update keypoints, descriptors, and matches to include pseudo-keypoint + its match
             src_descriptors_valid = np.concatenate(
@@ -537,14 +595,19 @@ def feature_match(
         avg_num_of_matches_per_dst_keypoint = sum(all_avgs) / len(all_avgs)
 
     # Compute ProjectiveTransform using inliers
-    transform_matrix, inliers, inlier_matches = compute_transformation(
-        src_matches, dst_matches, seed
+    transform_matrix, inliers, inlier_matches, warnings_list_new = (
+        compute_transformation(src_matches, dst_matches, seed)
     )
 
-    print("First projective transform before checking for need of a pseudo-kp")
-    check_feature_matches(
-        src_image, dst_image, inlier_matches, src_matches, dst_matches
-    )
+    if len(warnings_list_new) > 0:
+        # All possible warnings that come from compute_transformation are actually errors, so fallback to error case
+        warnings_list.extend(warnings_list_new)
+        return (None, None, None, None, None, None, warnings_list)
+
+    # print("First projective transform before checking for need of a pseudo-kp")
+    # check_feature_matches(
+    # src_image, dst_image, inlier_matches, src_matches, dst_matches
+    # )
 
     if feature_location_constraint is not None:
         split_x, split_y = feature_location_constraint
@@ -573,17 +636,20 @@ def feature_match(
                 split_x,
             )
 
-            print("psuedo-kp added at ", pseudo_keypoint)
+            # print("psuedo-kp added at ", pseudo_keypoint)
 
             if len(src_descriptors_valid):
                 pseudo_descriptor = src_descriptors_valid[:1]
             elif len(src_descriptors):
                 pseudo_descriptor = src_descriptors[:1]
             else:
-                raise ValueError(
-                    "Cannot create a pseudo-feature because no source "
-                    "descriptors were detected"
+                warnings_list.append(
+                    (
+                        "Error",
+                        "Cannot create a pseudo-feature because no source descriptors were detected",
+                    )
                 )
+                return (None, None, None, None, None, None, warnings_list)
 
             missing_y0, missing_y1 = ranges_y[missing_row]
             missing_x0, missing_x1 = ranges_x[missing_col]
@@ -594,10 +660,13 @@ def feature_match(
                 & (dst_keypoints_valid[:, 1] < missing_x1)
             )
             if not len(dst_indices):
-                raise ValueError(
-                    "Cannot match the inferred source feature because the "
-                    "corresponding destination clump has no keypoints"
+                warnings_list.append(
+                    (
+                        "Error",
+                        "Cannot match the inferred source feature because the corresponding destination clump has no keypoints",
+                    )
                 )
+                return (None, None, None, None, None, None, warnings_list)
 
             # Re-match the pseudo keypoint to the best target image keypoint
             _, _, pseudo_matches, pseudo_avg = match_features(
@@ -607,20 +676,26 @@ def feature_match(
                 dst_keypoints_valid[dst_indices],
             )
             if not len(pseudo_matches):
-                raise ValueError(
-                    "No destination feature matched the inferred source feature"
+                warnings_list.append(
+                    (
+                        "Error",
+                        "No destination feature matched the inferred source feature",
+                    )
                 )
-            else:
-                print("Pseudo-kp successfully matched by descriptor")
+                return (None, None, None, None, None, None, warnings_list)
 
-            print("Any by desc match after adding pseudo-kp?:")
-            check_feature_matches(
-                src_image,
-                dst_image,
-                pseudo_matches,
-                pseudo_keypoint,
-                dst_keypoints_valid[dst_indices],
-            )
+            else:
+                pass
+                # print("Pseudo-kp successfully matched by descriptor")
+
+            # print("Any by desc match after adding pseudo-kp?:")
+            # check_feature_matches(
+            # src_image,
+            # dst_image,
+            # pseudo_matches,
+            # pseudo_keypoint,
+            # dst_keypoints_valid[dst_indices],
+            # )
 
             pseudo_index = len(src_keypoints_valid)
             src_descriptors_valid = np.concatenate(
@@ -648,17 +723,28 @@ def feature_match(
                 all_avgs.append(pseudo_avg)
                 avg_num_of_matches_per_dst_keypoint = sum(all_avgs) / len(all_avgs)
 
-            transform_matrix, inliers, inlier_matches = compute_transformation(
-                src_matches, dst_matches, seed
+            transform_matrix, inliers, inlier_matches, warnings_list_new = (
+                compute_transformation(src_matches, dst_matches, seed)
             )
 
-    print("The original matches: ")
-    fig = check_feature_matches(
-        src_image, dst_image, matches, src_keypoints_valid, shifted_dst_keypoints_valid
-    )
+            if len(warnings_list_new) > 0:
+                # All possible warnings that come from compute_transformation are actually errors, so fallback to error case
+                warnings_list.extend(warnings_list_new)
+                return (None, None, None, None, None, None, warnings_list)
+
+        elif len(empty_projective_cells) > 1:
+            warnings_list.append(
+                ("Warning", "Multiple cells with no projective RANSAC matches")
+            )
+            return (None, None, None, None, None, None, warnings_list)
+
+    # print("The original matches: ")
+    # check_feature_matches(
+    #    src_image, dst_image, matches, src_keypoints_valid, shifted_dst_keypoints_valid
+    # )
 
     print("Final projective transform matches")
-    check_feature_matches(
+    fig = check_feature_matches(
         src_image, dst_image, inlier_matches, src_matches, dst_matches
     )
 
@@ -669,6 +755,7 @@ def feature_match(
         avg_num_of_matches_per_dst_keypoint,
         fig,
         transform_matrix,
+        warnings_list,
     )
 
 
@@ -727,58 +814,45 @@ def check_image_coverage(H, image_shape):
 
 
 def validate_homography(H, image_shape):
+    """Check H matrix against 6 defined potentially problematic homography properties. All raise a warning, except the projective denominator check, which raises an error."""
 
     h, w = image_shape[:2]
+    warnings_list = []
 
-    # 1. Matrix validity
+    # 1. Matrix validity - Warning
     if not np.all(np.isfinite(H)):
-        return False
+        warnings_list.append(("Warning", "Failed matrix validity"))
 
     if abs(np.linalg.det(H)) < 1e-12:
-        return False
+        warnings_list.append(("Warning", "Failed matrix validity"))
 
-    print("passed matrix validity")
-
-    # 2. Projective denominator
+    # 2. Projective denominator - ERROR
     denominators = check_projective_denominator(H, image_shape)
-
     if denominators.min() <= 0 <= denominators.max():
-        return False
-
-    print("passed projective denom")
+        warnings_list.append(("Error", "Failed projective denominator"))
+        return False, warnings_list
 
     # 3. Transformed corners
     corners = check_transformed_corners(H, image_shape)
-
     if not np.all(np.isfinite(corners)):
-        return False
-
-    print("passed transformed corners")
+        warnings_list.append(("Warning", "Failed transformed corners"))
 
     # 4. Convexity
     contour = corners.astype(np.float32)
-
     if not cv2.isContourConvex(contour):
-        return False
-
-    print("passed convexity")
+        warnings_list.append(("Warning", "Failed convexity"))
 
     # 5. Area ratio
     area = cv2.contourArea(contour)
     area_ratio = area / (w * h)
-
     if area_ratio < 0.1 or area_ratio > 10:
-        return False
-
-    print("passed area ratio")
+        warnings_list.append(("Warning", "Failed area ratio"))
 
     # 6. Black area check
     if check_image_coverage(H, image_shape) == False:
-        return False
+        warnings_list.append(("Warning", "Failed black area check"))
 
-    print("passed black area check")
-
-    return True
+    return True, warnings_list
 
 
 @monitored

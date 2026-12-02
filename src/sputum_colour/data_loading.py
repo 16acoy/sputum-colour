@@ -279,7 +279,7 @@ def data_collection(task="roi_extraction"):
         all_photographers = ["Rachel Gyte", "Jemima Moses", "Gisli Einarsson"]
 
     elif task == "check_sample_overlap":
-        # Get all images used for ROI extraction
+        # Get all images from potential JM + QUB PULSE lab transfers
         jm_photos_path = paths_df[paths_df["path_type"] == "jm_photos"].iloc[0]["path"]
         qub_photos_path_1 = paths_df[paths_df["path_type"] == "qub_photos"].iloc[0][
             "path"
@@ -292,6 +292,32 @@ def data_collection(task="roi_extraction"):
         all_paths = [jm_photos_path, qub_photos_path_1, qub_photos_path_2]
         all_sites = ["mcr_lab", "qub_lab", "qub_lab"]
         all_photographers = ["Jemima Moses", "Gisli Einarsson", "Gisli Einarsson"]
+
+    elif task == "repeat_sample_images":
+        # Get all images available
+        rg_photos_path = paths_df[paths_df["path_type"] == "rg_photos"].iloc[0]["path"]
+        jm_photos_path = paths_df[paths_df["path_type"] == "jm_photos"].iloc[0]["path"]
+        qub_photos_path_1 = paths_df[paths_df["path_type"] == "qub_photos"].iloc[0][
+            "path"
+        ]
+        qub_photos_path_2 = paths_df[paths_df["path_type"] == "qub_photos_2"].iloc[0][
+            "path"
+        ]
+
+        # Access images, metadata + reindex image files for downstream storage/processing
+        all_paths = [
+            rg_photos_path,
+            jm_photos_path,
+            qub_photos_path_1,
+            qub_photos_path_2,
+        ]
+        all_sites = ["mcr_clinic", "mcr_lab", "qub_lab", "qub_lab"]
+        all_photographers = [
+            "Rachel Gyte",
+            "Jemima Moses",
+            "Gisli Einarsson",
+            "Gisli Einarsson",
+        ]
 
     all_files = []
     all_metadata = {}

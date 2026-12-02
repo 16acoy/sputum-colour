@@ -12,6 +12,8 @@ from sputum_colour.performance import (
     monitored,
 )
 
+from sputum_colour import roi_logging
+
 
 @monitored
 def main(
@@ -39,6 +41,7 @@ def main(
     valid_line_filtering_method,
     results_dir="/Users/ameliecoy/GitRepos/sputum-colour/results",
     seed=16,
+    eval_mode=True,
 ):
     configure_performance_logging(results_dir)
 
@@ -64,10 +67,12 @@ def main(
     elif type(sample_range) == list:
         sample_range_list = sample_range
     else:
-        print("sample range not valid")
+        raise roi_logging.ROIPipelineError("Sample range not valid.")
 
-    failed_bounding_boxes = 0
     for i in measure_each(sample_range_list, "stage2.image"):
+        filename = all_metadata[f"image_{i}.jpg"]["filename"]
+        site = all_metadata[f"image_{i}.jpg"]["site"]
+
         if i not in [
             12,
             91,
@@ -91,65 +96,131 @@ def main(
                 canny_aperture_size=canny_aperture_size,
             )
 
-            lines_in_tube_mask_vert, lines_in_tube_mask_hor, num_lines_total = (
-                edge_line_detection.hough_detect_for_test_tube(
-                    edges_image,
-                    tube_target_mask,
-                    hough_shape=hough_shape,
-                    rho=hough_line_rho,
-                    theta=hough_line_theta,
-                    hough_line_threshold_vert_lines=hough_line_threshold_vert_lines,
-                    hough_line_threshold_hor_lines=hough_line_threshold_hor_lines,
-                    min_line_length=hough_line_min_line_length,
-                    max_line_gap=hough_line_max_line_gap,
-                    src_image=src_image_grey,
-                )
+            (
+                lines_in_tube_mask_vert,
+                lines_in_tube_mask_hor,
+                lines_in_tube_mask,
+                num_lines_total,
+                warnings_list,
+            ) = edge_line_detection.hough_detect_for_test_tube(
+                edges_image,
+                tube_target_mask,
+                hough_shape=hough_shape,
+                rho=hough_line_rho,
+                theta=hough_line_theta,
+                hough_line_threshold_vert_lines=hough_line_threshold_vert_lines,
+                hough_line_threshold_hor_lines=hough_line_threshold_hor_lines,
+                min_line_length=hough_line_min_line_length,
+                max_line_gap=hough_line_max_line_gap,
+                src_image=src_image_grey,
+            )
+            num_lines_in_tube_mask = len(lines_in_tube_mask)
+
+            error_flag = False
+            for msg_type, msg in warnings_list:
+                if msg_type == "Warning":
+                    roi_logging.roi_error_fallback(
+                        "Warning",
+                        msg,
+                        1,
+                        results_dir,
+                        filename,
+                        i,
+                        eval_subset_filenames,
+                        edges_image,
+                        num_lines_total,
+                        lines_image,
+                        num_lines_in_tube_mask,
+                    )
+                elif msg_type == "Error":
+                    roi_logging.roi_error_fallback(
+                        "Error",
+                        msg,
+                        1,
+                        results_dir,
+                        filename,
+                        i,
+                        eval_subset_filenames,
+                        edges_image,
+                        num_lines_total,
+                        lines_image,
+                        num_lines_in_tube_mask,
+                    )
+                    error_flag = True
+            if error_flag == True:
+                continue
+
+            # Draw hough lines on image for eval
+            lines_image = src_image.copy()
+            for linee in lines_in_tube_mask:
+                x1, y1, x2, y2 = linee.tolist()
+                lines_image = line(lines_image, (x1, y1), (x2, y2), (0, 0, 255))
+
+            (
+                src_midpoint_pixel,
+                num_vert_lines,
+                num_hor_lines,
+                vert_lines_fig,
+                hor_lines_fig,
+                warnings_list,
+            ) = tube_roi_extraction.get_valid_tube_midpoint(
+                src_image_grey,
+                lines_in_tube_mask_vert,
+                lines_in_tube_mask_hor,
+                orientation_tolerance_angles,
+                test_tube_vert_t_low,
+                test_tube_vert_t_high,
+                test_tube_hor_t_low,
+                test_tube_hor_t_high,
+                valid_line_filtering_method,
             )
 
-            lines_in_tube_mask = None
-            results = [
-                lines
-                for lines in [lines_in_tube_mask_vert, lines_in_tube_mask_hor]
-                if lines is not None
-            ]
-            if results:
-                lines_in_tube_mask = np.vstack(results)
+            error_flag = False
+            for msg_type, msg in warnings_list:
+                if msg_type == "Warning":
+                    roi_logging.roi_error_fallback(
+                        "Warning",
+                        msg,
+                        1,
+                        results_dir,
+                        filename,
+                        i,
+                        eval_subset_filenames,
+                        edges_image,
+                        num_lines_total,
+                        lines_image,
+                        num_lines_in_tube_mask,
+                        num_vert_lines,
+                        vert_lines_fig,
+                        num_hor_lines,
+                        hor_lines_fig,
+                    )
+                elif msg_type == "Error":
+                    roi_logging.roi_error_fallback(
+                        "Error",
+                        msg,
+                        1,
+                        results_dir,
+                        filename,
+                        i,
+                        eval_subset_filenames,
+                        edges_image,
+                        num_lines_total,
+                        lines_image,
+                        num_lines_in_tube_mask,
+                        num_vert_lines,
+                        vert_lines_fig,
+                        num_hor_lines,
+                        hor_lines_fig,
+                    )
+                    error_flag = True
+            if error_flag == True:
+                continue
 
-            if type(lines_in_tube_mask) is np.ndarray:  # None
-                # Draw hough lines on image for eval
-                lines_image = src_image.copy()
-                for linee in lines_in_tube_mask:
-                    x1, y1, x2, y2 = linee.tolist()
-                    lines_image = line(lines_image, (x1, y1), (x2, y2), (0, 0, 255))
-
-                (
-                    src_midpoint_pixel,
-                    num_vert_lines,
-                    num_hor_lines,
-                    vert_lines_fig,
-                    hor_lines_fig,
-                    failure_flag,
-                ) = tube_roi_extraction.get_valid_tube_midpoint(
-                    src_image_grey,
-                    lines_in_tube_mask_vert,
-                    lines_in_tube_mask_hor,
-                    orientation_tolerance_angles,
-                    test_tube_vert_t_low,
-                    test_tube_vert_t_high,
-                    test_tube_hor_t_low,
-                    test_tube_hor_t_high,
-                    valid_line_filtering_method,
-                )
-                translated_mask = tube_roi_extraction.tube_to_tube_translate(
-                    src_midpoint_pixel, dst_image
-                )
-            else:
-                translated_mask = tube_roi_extraction.tube_to_tube_translate(
-                    (None, None), dst_image
-                )
-
-            if failure_flag == True:
-                failed_bounding_boxes += 1
+            # Translate the ROI-in-tube basic mask to the correct position in the src image
+            translated_mask = tube_roi_extraction.tube_to_tube_translate(
+                src_midpoint_pixel, dst_image
+            )
 
             # ROI extraction on COLOUR image
             final_roi_on_image = tube_roi_extraction.final_roi_extraction(
@@ -157,83 +228,70 @@ def main(
             )  # Could also inverse transform this back if want to visualise
 
             # Evaluate final similarities to ground truth label annotations
-            inverse_transformed_mask = tube_roi_extraction.transform_predicted_roi(
-                f"{results_dir}/transform_model_objects/image_{i}.pkl",
-                translated_mask,
-            )
-            filename = all_metadata[f"image_{i}.jpg"]["filename"]
-            site = all_metadata[f"image_{i}.jpg"]["site"]
-            roi_ground_truth_label = data_loading.get_roi_ground_truth_label(
-                filename, site, src_image, paths_df
-            )
-
-            jaccard, dice = tube_roi_extraction.get_final_eval_metrics(
-                inverse_transformed_mask, roi_ground_truth_label
-            )
-
-            # Save eval metrics and images to results dir for this image
-            eval_metrics_df = pd.DataFrame(
-                [
-                    {
-                        "fail_to_find_bounding_box": failure_flag,
-                        "num_hough_lines_total": num_lines_total,
-                        "num_hough_lines_in_region": len(lines_in_tube_mask),
-                        "num_valid_pairs_vertical": num_vert_lines,
-                        "num_valid_pairs_horizontal": num_hor_lines,
-                        "IoU": jaccard,
-                        "Dice": dice,
-                    }
-                ]
-            )
-
-            # Extra eval - save all bounding box lines images for analysis
-            vert_lines_fig.savefig(
-                f"{results_dir}/valid_vertical_hough_lines/{filename}"
-            )
-            hor_lines_fig.savefig(
-                f"{results_dir}/valid_horizontal_hough_lines/{filename}"
-            )
-
-            # Save ONLY subset images to results dir
-            if filename in eval_subset_filenames:
-                success = imwrite(
-                    f"{results_dir}/edge_detection/{filename}", edges_image
+            inverse_transformed_mask, warnings_list = (
+                tube_roi_extraction.transform_predicted_roi(
+                    f"{results_dir}/transform_model_objects/image_{i}.pkl",
+                    translated_mask,
                 )
-                if success == 0:
-                    print(f"Error saving edges image for {filename}")
-
-                success = imwrite(f"{results_dir}/hough_lines/{filename}", lines_image)
-                if success == 0:
-                    print(f"Error saving hough line image for {filename}")
-
-                vert_lines_fig.savefig(
-                    f"{results_dir}/valid_vertical_hough_lines/{filename}"
-                )
-                hor_lines_fig.savefig(
-                    f"{results_dir}/valid_horizontal_hough_lines/{filename}"
+            )
+            if len(warnings_list) > 0:
+                # Only warning from bad loading of transform model for inverting + eval metrics
+                msg = warnings_list[0]
+                roi_logging.roi_error_fallback(
+                    "Warning",
+                    msg,
+                    1,
+                    results_dir,
+                    filename,
+                    i,
+                    eval_subset_filenames,
+                    edges_image,
+                    num_lines_total,
+                    lines_image,
+                    num_lines_in_tube_mask,
+                    num_vert_lines,
+                    vert_lines_fig,
+                    num_hor_lines,
+                    hor_lines_fig,
                 )
 
-                success = imwrite(
-                    f"{results_dir}/final_roi/{filename}", final_roi_on_image
-                )
-                if success == 0:
-                    print(f"Error saving final ROI image for {filename}")
+            else:
+                if eval_mode == True:
+                    roi_ground_truth_label = data_loading.get_roi_ground_truth_label(
+                        filename, site, src_image, paths_df
+                    )
 
-            eval_metrics_df.to_csv(
-                f"{results_dir}/intermediate_results/eval_results_stage2_{filename}.csv",
-                index=False,
-            )
+                    jaccard, dice = tube_roi_extraction.get_final_eval_metrics(
+                        inverse_transformed_mask, roi_ground_truth_label
+                    )
 
-            # Save all masks to roi_masks directory for donwstream use
-            success = imwrite(
-                f"{results_dir}/roi_masks/image_{i}.jpg",
+            ###############################
+            # SUCCESSFUL PIPELINE COMPLETED
+            ###############################
+
+            # Save final results, generated pipelines artifacts, and log file
+
+            # First args are all total found as described
+            # num_vert_lines and num_hor_lines are VALID LINE nums/figs from PAIRS
+            # figs are valid lines for chosen BOUNDING BOX
+            roi_logging.save_roi_stage_2_results(
+                results_dir,
+                filename,
+                i,
+                eval_subset_filenames,
+                edges_image,
+                num_lines_total,
+                lines_image,
+                num_lines_in_tube_mask,
+                num_vert_lines,
+                vert_lines_fig,
+                num_hor_lines,
+                hor_lines_fig,
+                final_roi_on_image,
                 inverse_transformed_mask,
+                jaccard,
+                dice,
             )
-            if success == 0:
-                print(f"Error saving image_{i}.jpg")
-
-    with open("bounding_box_count.txt", "w") as file:
-        file.write("Failed bounding boxes: " + str(failed_bounding_boxes))
 
 
 if __name__ == "__main__":

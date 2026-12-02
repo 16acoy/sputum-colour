@@ -1,4 +1,4 @@
-from sputum_colour import data_loading, register_images
+from sputum_colour import data_loading, register_images, roi_logging
 import cv2
 from cv2 import imwrite, polylines
 import json
@@ -43,18 +43,14 @@ def main(
 
     cv2.setRNGSeed(seed)
 
-    print("before data collection")
     (dst_image, dst_image_grey), all_files, all_metadata = (
         data_loading.data_collection()
     )
-    print("after data collection")
 
     dst_image_grey_processed = register_images.pre_process_image(dst_image_grey)
 
-    print("before reading files")
     eval_paths_df = pd.read_csv("../files/roi_eval_subset.csv")
     eval_subset_filenames = eval_paths_df["filename"].values
-    print("after reading files")
 
     if sample_range == None:
         sample_range_list = range(0, len(all_files))
@@ -63,12 +59,14 @@ def main(
     elif type(sample_range) == list:
         sample_range_list = sample_range
     else:
-        print("sample range not valid")
+        raise roi_logging.ROIPipelineError("Sample range not valid.")
 
     for i in measure_each(sample_range_list, "stage1.image"):
+        filename = all_metadata[f"image_{i}.jpg"]["filename"]
         file_pair = all_files[i]
         src_image = file_pair[0]
         src_image_grey = file_pair[1]
+
         src_image_grey_processed = register_images.pre_process_image(src_image_grey)
         transformed_image = None
         num_keypoints = None
@@ -76,6 +74,11 @@ def main(
         fig = None
 
         if reg_method == "intensity":
+            # Deprecated method - should be used for research only
+            raise roi_logging.ROIPipelineError(
+                "reg_method = 'intensity' is a deprecated method. Switch to 'feature_detection'."
+            )
+
             img1 = dst_image_grey_processed.astype(np.float32) / 255.0
             img2 = src_image_grey_processed.astype(np.float32) / 255.0
             mapper = cv2.reg.MapperGradProj()
@@ -103,6 +106,7 @@ def main(
                 avg_num_of_matches_per_dst_keypoint,
                 fig,
                 transform_matrix,
+                warnings_list,
             ) = register_images.feature_match(
                 src_image_grey_processed,
                 dst_image_grey_processed,
@@ -118,10 +122,77 @@ def main(
                 seed,
             )
 
-            valid_homography_flag = register_images.validate_homography(
+            error_flag = False
+            for msg_type, msg in warnings_list:
+                if msg_type == "Warning":
+                    roi_logging.roi_error_fallback(
+                        "Warning",
+                        msg,
+                        1,
+                        results_dir,
+                        filename,
+                        i,
+                        eval_subset_filenames,
+                        num_keypoints,
+                        avg_num_of_matches_per_dst_keypoint,
+                    )
+                elif msg_type == "Error":
+                    # DO not pass transform matrix yet until homography is checked
+                    roi_logging.roi_error_fallback(
+                        "Error",
+                        msg,
+                        1,
+                        results_dir,
+                        filename,
+                        i,
+                        eval_subset_filenames,
+                        num_keypoints,
+                        avg_num_of_matches_per_dst_keypoint,
+                    )
+                    error_flag = True
+            if error_flag == True:
+                continue
+
+            valid_homography_flag, warnings_list = register_images.validate_homography(
                 transform_matrix, src_image.shape
             )
-            print("Homography valid?: ", valid_homography_flag)
+
+            error_flag = False
+            for msg_type, msg in warnings_list:
+                if msg_type == "Warning":
+                    roi_logging.roi_error_fallback(
+                        "Warning",
+                        msg,
+                        1,
+                        results_dir,
+                        filename,
+                        i,
+                        eval_subset_filenames,
+                        num_keypoints,
+                        avg_num_of_matches_per_dst_keypoint,
+                        fig,
+                        transformed_image,
+                        transform_model,
+                        valid_homography_flag,
+                    )
+                elif msg_type == "Error":
+                    # Currently only if projective denom check has failed - still do not pass transformed image to be saved!!
+                    roi_logging.roi_error_fallback(
+                        "Error",
+                        msg,
+                        1,
+                        results_dir,
+                        filename,
+                        i,
+                        eval_subset_filenames,
+                        num_keypoints,
+                        avg_num_of_matches_per_dst_keypoint,
+                        fig,
+                        valid_homography_flag,
+                    )
+                    error_flag = True
+            if error_flag == True:
+                continue
 
             # Projective transform of the COLOUR images
             transformed_image, transform_model = register_images.transform(
@@ -130,76 +201,47 @@ def main(
                 dst_image,
             )
 
-        # Draw rough tube box onto transformed image for eval check
-        paths_df = pd.read_csv("../files/paths.csv")
-        rough_target_mask_path = paths_df[
-            paths_df["path_type"] == "target_tube_bounding_box_ann"
-        ].iloc[0]["path"]
-        rough_target_mask_df = data_loading.load_label_json_file(rough_target_mask_path)
-        rough_target_mask_row = rough_target_mask_df.iloc[0]
-        x_points = rough_target_mask_row["regions"][0]["shape_attributes"][
-            "all_points_x"
-        ]
-        y_points = rough_target_mask_row["regions"][0]["shape_attributes"][
-            "all_points_y"
-        ]
-        point_array = data_loading.get_point_array(x_points, y_points)
-        transformed_image_copy = transformed_image.copy()
-        transformed_image_copy = polylines(
-            transformed_image_copy, [point_array], isClosed=True, color=(0, 0, 255)
-        )
+            ################################
+            # SUCCESSFUL PIPELINE COMPLETED
+            ################################
 
-        filename = all_metadata[f"image_{i}.jpg"]["filename"]
-
-        # Save eval metrics and images to results dir for this image
-        if num_keypoints != None and avg_num_of_matches_per_dst_keypoint != None:
-            eval_metrics_df = pd.DataFrame(
-                [
-                    {
-                        "num_keypoints": num_keypoints,
-                        "avg_num_of_matches_per_target_keypoint": avg_num_of_matches_per_dst_keypoint,
-                        "valid_homography_flag": valid_homography_flag,
-                    }
-                ]
+            # Draw rough tube box onto transformed image for eval check
+            paths_df = pd.read_csv("../files/paths.csv")
+            rough_target_mask_path = paths_df[
+                paths_df["path_type"] == "target_tube_bounding_box_ann"
+            ].iloc[0]["path"]
+            rough_target_mask_df = data_loading.load_label_json_file(
+                rough_target_mask_path
             )
-            eval_metrics_df.to_csv(
-                f"{results_dir}/intermediate_results/eval_results_stage1_{filename}.csv",
-                index=False,
+            rough_target_mask_row = rough_target_mask_df.iloc[0]
+            x_points = rough_target_mask_row["regions"][0]["shape_attributes"][
+                "all_points_x"
+            ]
+            y_points = rough_target_mask_row["regions"][0]["shape_attributes"][
+                "all_points_y"
+            ]
+            point_array = data_loading.get_point_array(x_points, y_points)
+            transformed_image_copy = transformed_image.copy()
+            transformed_image_copy = polylines(
+                transformed_image_copy, [point_array], isClosed=True, color=(0, 0, 255)
             )
 
-        # Save ONLY subset images to results dir
-        print(eval_subset_filenames)
-        if filename in eval_subset_filenames:
-            if fig is not None:
-                fig.savefig(f"{results_dir}/feature_matches/{filename}")
-
-            success = imwrite(
-                f"{results_dir}/tube_in_box/{filename}", transformed_image_copy
+            # Save all eval metrics, generated pipeline artifacts, and log file
+            roi_logging.save_roi_stage_1_results(
+                results_dir,
+                filename,
+                i,
+                eval_subset_filenames,
+                num_keypoints,
+                avg_num_of_matches_per_dst_keypoint,
+                fig,
+                transformed_image,
+                transformed_image_copy,
+                transform_model,
+                valid_homography_flag,
             )
-            if success == 0:
-                print(f"Error saving tube in box image for {filename}")
 
-        # Save all transformed images to results/transformed_images with filenames in number order
-        success = imwrite(
-            f"{results_dir}/transformed_images/image_{i}.jpg",
-            transformed_image,
-        )
-        if success == 0:
-            print(f"Error saving image_{i}.jpg")
-
-        # Save all transform models to results/transform_model_objects with filenames in number order
-        try:
-            with open(
-                f"{results_dir}/transform_model_objects/image_{i}.pkl",
-                "wb",
-            ) as file:
-                # Use pickle.dump to serialize the object and write to the file
-                pickle.dump(transform_model, file)
-            print(f"Object successfully saved to {filename}")
-        except Exception as e:
-            print(f"Error saving object: {e}")
-
-    # Also save metadata into one big json file
+    # Save metadata into metadata.json file in results_dir
     saveable_metadata = {
         key: {
             k: v.isoformat() if isinstance(v, pd.Timestamp) else v

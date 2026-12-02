@@ -1,5 +1,5 @@
 import matplotlib.pyplot as plt
-from sputum_colour import data_loading
+from sputum_colour import data_loading, roi_logging
 import cv2
 from skimage.util import img_as_ubyte
 from sklearn.metrics import jaccard_score
@@ -54,10 +54,16 @@ def get_oriented_lines(lines_in_tube_mask, orientation_tolerance_angles):
 
 
 def _get_line_coordinate_profile(line, dist_coord, fixed_coord):
+    """For ONE vertical/horizontal line, get the average (x/y) coordinate for a given (y/x) POINT, by a scanning-based method. Accounts for lines having thickness."""
+    # Store distance-coordinate values grouped by their fixed-coordinate value.
     coord_values = {}
+
+    # Iterate over the x and y coordinates of each point in the line (ordered depending on line orientation type)
     for fixed_value, dist_value in zip(line[fixed_coord], line[dist_coord]):
+        # Add the distance value to the list for this fixed-coordinate value.
         coord_values.setdefault(fixed_value, []).append(dist_value)
 
+    # Calculate the mean distance-coordinate value for each fixed-coordinate group.
     return {
         fixed_value: sum(values) / len(values)
         for fixed_value, values in coord_values.items()
@@ -65,6 +71,7 @@ def _get_line_coordinate_profile(line, dist_coord, fixed_coord):
 
 
 def _get_pair_distance_and_midpoint(profile1, profile2):
+    """Get the average distance + midpoint between TWO lines, using pre-computed scanning-based average x/y coords for each line."""
     start1 = min(profile1)
     start2 = min(profile2)
     span1 = max(profile1) - start1
@@ -144,65 +151,155 @@ def _get_valid_line_pairs_in_edge_batches(
     stop_condition=None,
     search_from_one_end=False,
 ):
+
+    warnings_list = []
+
+    # Store valid line-pair index combinations found during the search.
     key_pairs_valid = []
+
+    # Store the midpoint and distance calculated for each line pair,
+    # using the pair of line indices as the dictionary key.
     pair_midpoints = {}
     pair_distances = {}
+
+    # Split each batch approximately equally between the two ends
+    # of the remaining search range.
     half_batch_size = batch_size // 2
+
+    # Define the current search boundaries.
     left = 0
     right = len(lines)
+
+    # Track the number of batches processed.
     batch_num = 0
+
+    # Keep track of all line indices examined so far.
+    # This allows new lines to be compared with previously examined lines.
     examined_indices = []
-    dist_coord = 1 if line_type == "vertical" else 0
+
+    # Determine which coordinate represents distance along a line
+    # and which coordinate remains fixed, based on the line orientation.
+    dist_coord = (
+        1 if line_type == "vertical" else 0
+    )  # Examine the x distances for vert line pairs, and y distances for hor line pairs
     fixed_coord = 0 if line_type == "vertical" else 1
+
+    # Pre-compute the scanning-based average x/y coords for each individual line (depending on orientation)
     line_profiles = [
         _get_line_coordinate_profile(line, dist_coord, fixed_coord) for line in lines
     ]
 
+    # Continue searching while there are unexamined lines
+    # within the current search boundaries.
+    some_hor_lines_found = False
     while left < right:
+        # Select indices from the left-hand side of the remaining range.
+        # The min() prevents the batch from extending beyond the boundary.
         left_indices = list(range(left, min(left + half_batch_size, right)))
+
         if search_from_one_end:
+            # Search only from the left end of the range.
+            # No additional indices are selected from the right.
             right_start = right
             batch_indices = left_indices
+
         else:
-            right_start = max(left + len(left_indices), right - half_batch_size)
+            # Select indices from the right-hand side as well.
+            # Avoid overlapping with the indices already selected
+            # from the left in this batch.
+            right_start = max(
+                left + len(left_indices),
+                right - half_batch_size,
+            )
+
+            # Add right-hand indices in reverse order,
+            # moving inward from the right boundary.
             batch_indices = left_indices + list(range(right - 1, right_start - 1, -1))
+
+        # Record how many indices had already been examined
+        # before adding the current batch.
         previous_count = len(examined_indices)
+
+        # Add the newly selected indices to the search history.
         examined_indices.extend(batch_indices)
 
+        # Optionally display the current batch number for debugging
+        # or monitoring the progress of the search.
         if print_batches:
             print("batch", batch_num)
 
+        # Store the line pairs generated during this batch.
         new_pair_keys = []
+
+        # Iterate over only the newly added indices.
+        # Each new line is paired with every previously examined line,
+        # including other new lines from the current batch.
         for new_position in range(previous_count, len(examined_indices)):
             for previous_position in range(new_position):
+                # Create a unique key identifying the two lines
+                # by their original indices in the input list.
                 pair_key = (
                     examined_indices[previous_position],
                     examined_indices[new_position],
                 )
+
+                # Calculate the distance and midpoint between the
+                # two lines using their precomputed coordinate profiles.
                 pair_distances[pair_key], pair_midpoints[pair_key] = (
                     _get_pair_distance_and_midpoint(
                         line_profiles[pair_key[0]],
                         line_profiles[pair_key[1]],
                     )
                 )
+
+                # Record this pair so that only newly calculated
+                # distances need to be checked for validity.
                 new_pair_keys.append(pair_key)
 
+        # Create a dictionary containing only the distances
+        # calculated during the current batch.
         new_pair_distances = {
             pair_key: pair_distances[pair_key] for pair_key in new_pair_keys
         }
+
+        # Filter the newly generated line pairs using the specified
+        # lower and upper distance thresholds.
         new_key_pairs_valid = get_valid_line_pairs(new_pair_distances, t_low, t_high)
+
+        # If valid pairs have been found, add them to the results.
         if new_key_pairs_valid:
+            some_hor_lines_found = True
             key_pairs_valid.extend(new_key_pairs_valid)
+
+            # Check whether the search should stop.
+            # If no stopping condition was provided, continue searching.
+            # Otherwise, stop when the condition returns True.
             if stop_condition is None or stop_condition(
                 key_pairs_valid, new_key_pairs_valid
             ):
                 break
 
+        # Move the left boundary past the indices examined
+        # from the left side of the current batch.
         left += len(left_indices)
+
+        # Update the right boundary to exclude the indices
+        # examined from the right side of the current batch.
         right = right_start
+
+        # Increment the batch counter before the next iteration.
         batch_num += 1
 
-    return key_pairs_valid, pair_midpoints
+    # Return all valid line-pair keys and the dictionary of
+    # calculated midpoints. The distances are used internally
+    # for filtering but are not included in the return value.
+
+    if line_type == "horizontal" and len(key_pairs_valid) == 0:
+        warnings_list.append(
+            ("Error", "No valid horizontal line PAIRS found at expected distance")
+        )
+
+    return key_pairs_valid, pair_midpoints, warnings_list
 
 
 @monitored
@@ -308,17 +405,6 @@ def _get_valid_tube_boxes_from_extents(
     return valid_boxes  # list of ((vert_line_1_key, vert_line_2_key), (hor_line_1_key, hor_line_2_key))
 
 
-def get_valid_tube_box(
-    x_key_pairs_valid, y_key_pairs_valid, vertical_lines, horizontal_lines
-):
-    return _get_valid_tube_boxes_from_extents(
-        x_key_pairs_valid,
-        y_key_pairs_valid,
-        _get_line_extents(vertical_lines),
-        _get_line_extents(horizontal_lines),
-    )
-
-
 def choose_final_valid_midpoint(key_pairs_valid, lines, pair_midpoints):
 
     if len(key_pairs_valid) == 0:
@@ -349,11 +435,19 @@ def get_valid_tube_midpoint(
     test_tube_hor_t_high,
     valid_line_filtering_method,
 ):
+    warnings_list = []
+
     vertical_lines, _ = get_oriented_lines(
         lines_in_tube_mask_vert, orientation_tolerance_angles
     )
 
     ordered_vertical_lines = sorted(vertical_lines, key=lambda line: line[1][0])
+
+    if len(ordered_vertical_lines) == 0:
+        warnings_list.append(
+            ("Error", "No vertical hough lines detected in region mask.")
+        )
+        return (None, None, None, None, None, warnings_list)
 
     _, horizontal_lines = get_oriented_lines(
         lines_in_tube_mask_hor, orientation_tolerance_angles
@@ -362,17 +456,27 @@ def get_valid_tube_midpoint(
         horizontal_lines, key=lambda line: line[0][0], reverse=True
     )
 
-    print("ALL ORIENTED")
-    fig1 = plot_valid_lines(image, ordered_vertical_lines, None)
-    fig2 = plot_valid_lines(image, ordered_horizontal_lines, None)
+    if len(ordered_horizontal_lines) == 0:
+        warnings_list.append(
+            ("Error", "No horizontal hough lines detected in region mask.")
+        )
+        return (None, None, None, None, None, warnings_list)
+
+    # fig1 = plot_valid_lines(image, ordered_vertical_lines, None)
+    # fig2 = plot_valid_lines(image, ordered_horizontal_lines, None)
 
     batch_size = 10
-    bounding_box_filtering = valid_line_filtering_method == "bounding box"
+    bounding_box_filtering = valid_line_filtering_method == "bounding_box"
     if bounding_box_filtering:
         vertical_extents = _get_line_extents(ordered_vertical_lines)
         horizontal_extents = _get_line_extents(ordered_horizontal_lines)
+    else:
+        raise roi_logging.ROIPipelineError(
+            "Parameter valid_line_filtering_method should be set to 'bounding_box' for best performance."
+        )
 
-    x_key_pairs_valid, x_pair_midpoints = _get_valid_line_pairs_in_edge_batches(
+    # Batched attempt to find vertical line pairs at the expected pixel distance apart, UNTIL >= 1 found
+    x_key_pairs_valid, x_pair_midpoints, _ = _get_valid_line_pairs_in_edge_batches(
         ordered_vertical_lines,
         "vertical",
         test_tube_vert_t_low,
@@ -381,52 +485,56 @@ def get_valid_tube_midpoint(
         stop_condition=lambda *_: not bounding_box_filtering,
     )
 
-    # print('before getting hor avg distance')
+    # Warnings list returned from _get_valid_line_pairs_in_edge_batches is only relevant for horizontal lines, so instead check manually
+    if len(x_key_pairs_valid) == 0:
+        warnings_list.append(("Error", "No valid vertical hough line pairs detected."))
+        return (None, None, None, None, None, warnings_list)
+    else:
+        num_vert_pairs_valid = len(x_key_pairs_valid)
 
-    y_key_pairs_valid, y_pair_midpoints = _get_valid_line_pairs_in_edge_batches(
-        ordered_horizontal_lines,
-        "horizontal",
-        test_tube_hor_t_low,
-        test_tube_hor_t_high,
-        batch_size,
-        print_batches=True,
-        search_from_one_end=True,
-        stop_condition=(
-            lambda _, new_horizontal_pairs: bool(
-                _get_valid_tube_boxes_from_extents(
-                    x_key_pairs_valid,
-                    new_horizontal_pairs,
-                    vertical_extents,
-                    horizontal_extents,
+    # Batched attempt to find hor line pairs at expected distance apart,
+    # UNTIL >= 1 found that ALSO yields a valid bounding box with some vert pair OR all lines tried
+    # NOTE - This returns all the pairs that MAY or MAY NOT yield valid boxes together, and does not indicate WHICH line pair combinations may yield the valid box - this is computed again later
+    y_key_pairs_valid, y_pair_midpoints, warnings_list_new = (
+        _get_valid_line_pairs_in_edge_batches(
+            ordered_horizontal_lines,
+            "horizontal",
+            test_tube_hor_t_low,
+            test_tube_hor_t_high,
+            batch_size,
+            print_batches=True,
+            search_from_one_end=True,
+            stop_condition=(
+                lambda _, new_horizontal_pairs: bool(
+                    _get_valid_tube_boxes_from_extents(
+                        x_key_pairs_valid,
+                        new_horizontal_pairs,
+                        vertical_extents,
+                        horizontal_extents,
+                    )
                 )
             )
+            if bounding_box_filtering
+            else None,
         )
-        if bounding_box_filtering
-        else None,
     )
 
-    fig1 = plot_valid_lines(image, ordered_vertical_lines, x_key_pairs_valid)
-    fig2 = plot_valid_lines(image, ordered_horizontal_lines, y_key_pairs_valid)
+    # NOTE - If stop condition (bounding box found) never becomes True, the above returns ALL valid DISTANCE pairs accumulated across the entire search.
+    # Otherwise it may only contain a batch/SUBSET of all the valid pairs
 
-    if len(x_key_pairs_valid) > 1:
-        # Add to QC
-        print("Unclear vertical test tube edges")
+    # Catch if no horizontal line pairs found (found internally in _get_valid_line_pairs_in_edge_batches)
+    if len(warnings_list_new) != 0:  # Equiv to if len(y_key_pairs_valid) == 0:
+        warnings_list.extend(warnings_list_new)
+        return (None, num_vert_pairs_valid, None, None, None, warnings_list)
 
-    if len(y_key_pairs_valid) > 1:
-        # Add to QC
-        print("Unclear horizontal test tube edges")
+    num_hor_pairs_valid = len(y_key_pairs_valid)
 
-    # Check there are only 4 valid lines - if not, take the first pair
-    if valid_line_filtering_method == "first":
-        # Calculate midpoints for estimated ROI
-        midpoint_x = choose_final_valid_midpoint(
-            x_key_pairs_valid, ordered_vertical_lines, x_pair_midpoints
-        )
-        midpoint_y = choose_final_valid_midpoint(
-            y_key_pairs_valid, ordered_horizontal_lines, y_pair_midpoints
-        )
-        src_midpoint_pixel = (midpoint_x, midpoint_y)
-    elif valid_line_filtering_method == "bounding box":
+    # fig_a = plot_valid_lines(image, ordered_vertical_lines, x_key_pairs_valid)
+    # fig_b = plot_valid_lines(image, ordered_horizontal_lines, y_key_pairs_valid)
+
+    # Check for a bounding box, and choose which 2 line pairs to use as our final choice
+    if valid_line_filtering_method == "bounding_box":
+        # NOW we find WHICH actual line pair combinations yield the valid bounding boxes, and use these
         valid_boxes = _get_valid_tube_boxes_from_extents(
             x_key_pairs_valid,
             y_key_pairs_valid,
@@ -434,23 +542,20 @@ def get_valid_tube_midpoint(
             horizontal_extents,
         )
 
-        failure_flag = False
         if len(valid_boxes) == 0:
-            print("No valid tube bounding boxes identified")
-            failure_flag = True
-            midpoint_x = choose_final_valid_midpoint(
-                x_key_pairs_valid, ordered_vertical_lines, x_pair_midpoints
+            warnings_list.append(
+                ("Error", "No valid test tube bounding box identified")
             )
-            midpoint_y = choose_final_valid_midpoint(
-                y_key_pairs_valid, ordered_horizontal_lines, y_pair_midpoints
+            return (
+                None,
+                num_vert_pairs_valid,
+                num_hor_pairs_valid,
+                None,
+                None,
+                warnings_list,
             )
-            src_midpoint_pixel = (midpoint_x, midpoint_y)
         else:
-            if len(valid_boxes) > 1:
-                print(
-                    "More than one potential tube bounding box identified - using first"
-                )
-
+            # Assign the first valid bounding box as our chosen set of line pairs
             ((vert_line_1_key, vert_line_2_key), (hor_line_1_key, hor_line_2_key)) = (
                 valid_boxes[0]
             )
@@ -466,21 +571,33 @@ def get_valid_tube_midpoint(
             )
             src_midpoint_pixel = (midpoint_x, midpoint_y)
 
-            print("Bounding box lines:")
-            figa = plot_valid_lines(
+            fig1 = plot_valid_lines(
                 image, ordered_vertical_lines, [(vert_line_1_key, vert_line_2_key)]
             )
-            figb = plot_valid_lines(
+            fig2 = plot_valid_lines(
                 image, ordered_horizontal_lines, [(hor_line_1_key, hor_line_2_key)]
             )
 
+    elif valid_line_filtering_method == "first":
+        raise roi_logging.ROIPipelineError(
+            "Parameter valid_line_filtering_method should be set to 'bounding_box' for best performance."
+        )
+        # Calculate midpoints for estimated ROI
+        midpoint_x = choose_final_valid_midpoint(
+            x_key_pairs_valid, ordered_vertical_lines, x_pair_midpoints
+        )
+        midpoint_y = choose_final_valid_midpoint(
+            y_key_pairs_valid, ordered_horizontal_lines, y_pair_midpoints
+        )
+        src_midpoint_pixel = (midpoint_x, midpoint_y)
+
     return (
         src_midpoint_pixel,
-        len(x_key_pairs_valid),
-        len(y_key_pairs_valid),
-        fig1,
-        fig2,
-        failure_flag,
+        num_vert_pairs_valid,  # Valid by distance, not necessarily in bounding box
+        num_hor_pairs_valid,  # Valid by distance, not necessarily in bounding box
+        fig1,  # Final chosen BB vert lines
+        fig2,  # Final chosen hor BB lines
+        warnings_list,
     )
 
 
@@ -491,19 +608,8 @@ def tube_to_tube_translate(src_midpoint_pixel, target_image):
     h, w, channels = target_image.shape
     target_roi_mask, target_tube_midpoint = data_loading.get_rough_masks_2(target_image)
 
-    if src_midpoint_pixel[0] == None:
-        # Downstream effect of no valid vertical pairs
-        print("No x translation could be determined")
-        tx = 0
-    else:
-        tx = src_midpoint_pixel[0] - target_tube_midpoint[0]
-
-    if src_midpoint_pixel[1] == None:
-        # Downstream effect of no valid horizontal pairs
-        print("No y translation could be determined")
-        ty = 0
-    else:
-        ty = src_midpoint_pixel[1] - target_tube_midpoint[1]
+    tx = src_midpoint_pixel[0] - target_tube_midpoint[0]
+    ty = src_midpoint_pixel[1] - target_tube_midpoint[1]
 
     translation_matrix = np.float32([[1, 0, tx], [0, 1, ty]])
 
@@ -516,14 +622,15 @@ def tube_to_tube_translate(src_midpoint_pixel, target_image):
 @monitored
 def transform_predicted_roi(model_filename, translated_mask):
     loaded_model = None
+    warnings_list = []
     try:
         with open(model_filename, "rb") as file:
             loaded_model = pickle.load(file)
         print("Model loaded successfully.")
     except FileNotFoundError:
-        print(f"Error: Model file '{model_filename}' not found.")
+        warnings_list.append(f"Model file '{model_filename}' not found.")
     except Exception as e:
-        print(f"Error loading model: {e}")
+        warnings_list.append(f"Issue loading model '{model_filename}'")
 
     transformed_mask = cv2.warpPerspective(
         translated_mask,
@@ -533,7 +640,7 @@ def transform_predicted_roi(model_filename, translated_mask):
 
     # transformed_mask = img_as_ubyte(transformed_mask)
 
-    return transformed_mask
+    return transformed_mask, warnings_list
 
 
 @monitored
@@ -543,15 +650,15 @@ def final_roi_extraction(image, translated_mask):
     # Extract same coords where target mask == 1 for final ROI
     final_roi = cv2.bitwise_and(image, image, mask=translated_mask)
 
-    cutout = cv2.bitwise_not(final_roi)
+    # cutout = cv2.bitwise_not(final_roi)
 
-    fig, ax = plt.subplots(1, 3, figsize=(10, 5))
-    ax[0].imshow(image)
-    ax[0].set_title("Image")
+    # fig, ax = plt.subplots(1, 3, figsize=(10, 5))
+    # ax[0].imshow(image)
+    # ax[0].set_title("Image")
 
-    ax[1].imshow(final_roi)
-    ax[1].set_title("ROI")
-    ax[2].imshow(cutout)
+    # ax[1].imshow(final_roi)
+    # ax[1].set_title("ROI")
+    # ax[2].imshow(cutout)
 
     # TODO - Checks in here
 

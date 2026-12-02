@@ -1,1 +1,1 @@
-Failed bounding boxes: 52
+Failed bounding boxes: 0
