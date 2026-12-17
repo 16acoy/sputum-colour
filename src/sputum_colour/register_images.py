@@ -85,9 +85,9 @@ def match_features(src_descriptors, dst_descriptors, src_keypoints, dst_keypoint
         len(matches) / len(dst_keypoints) if len(dst_keypoints) else 0.0
     )
 
-    print("num target keypoints in matches: ", len(dst_keypoints))
-    print("num src keypoints in matches: ", len(src_keypoints))
-    print("num matches: ", len(matches))
+    # print("num target keypoints in matches: ", len(dst_keypoints))
+    # print("num src keypoints in matches: ", len(src_keypoints))
+    # print("num matches: ", len(matches))
 
     return src_matches, dst_matches, matches, avg_num_of_matches_per_dst_keypoint
 
@@ -101,6 +101,7 @@ def _estimate_missing_keypoint(
     split_y,
     split_x,
 ):
+    warnings_list = []
     # Use ONLY valid ransac KPs to estimate position of missing marker for correct cell
     vertical_neighbor_columns = []
     for neighbor_row in (missing_row - 1, missing_row + 1):
@@ -135,15 +136,20 @@ def _estimate_missing_keypoint(
                 )
 
     if not vertical_neighbor_columns or not horizontal_neighbor_rows:
-        raise ValueError(
-            "Cannot infer the missing source feature: RANSAC inliers "
-            "are missing from adjacent clumps"
+        warnings_list.append(
+            (
+                "Error",
+                "Cannot infer the missing source feature: RANSAC inliers are missing from adjacent clumps",
+            )
         )
+        return (None, None, None, None, None, None, warnings_list)
 
     # Assign estimated marker position as a pseudo_keypoint
     estimated_col = np.mean(vertical_neighbor_columns)
     estimated_row = np.mean(horizontal_neighbor_rows)
-    return np.array([[estimated_row, estimated_col]], dtype=valid_src_keypoints.dtype)
+    return np.array(
+        [[estimated_row, estimated_col]], dtype=valid_src_keypoints.dtype
+    ), warnings_list
 
 
 @monitored
@@ -161,7 +167,7 @@ def check_feature_matches(src_image, dst_image, matches, src_keypoints, dst_keyp
         ax=ax,
     )
     ax.set_title("Keypoint Matches")
-    plt.show()
+    # plt.show()
 
     return fig
 
@@ -425,9 +431,9 @@ def feature_match(
         # Match features for non-empty cells using descriptor similarity
         for cell_row, (y0, y1) in enumerate(ranges_y):
             for cell_col, (x0, x1) in enumerate(ranges_x):
-                print("new cell")
+                # print("new cell")
                 if (cell_row, cell_col) in empty_src_cells:
-                    print(cell_row, cell_col, " is empty!")
+                    # print(cell_row, cell_col, " is empty!")
                     continue
 
                 src_indices = np.flatnonzero(
@@ -510,7 +516,7 @@ def feature_match(
                 return (None, None, None, None, None, None, warnings_list)
 
             valid_src_keypoints = matched_src_keypoints[ransac_inliers]
-            pseudo_keypoint = _estimate_missing_keypoint(
+            pseudo_keypoint, warnings_list_new = _estimate_missing_keypoint(
                 valid_src_keypoints,
                 missing_row,
                 missing_col,
@@ -519,6 +525,9 @@ def feature_match(
                 split_y,
                 split_x,
             )
+            if len(warnings_list_new) > 0:
+                warnings_list.extend(warnings_list_new)
+                return (None, None, None, None, None, None, warnings_list)
 
             # Assign arbitrary other src descriptor value as the descriptor for the pseudo_keypoint
             if len(src_descriptors_valid):
@@ -586,6 +595,15 @@ def feature_match(
             )
             all_avgs.append(pseudo_avg)
 
+        elif len(empty_src_cells) > 1:
+            warnings_list.append(
+                (
+                    "Warning",
+                    "Multiple cells with no projective ORB features detected (after clump removal)",
+                )
+            )
+            return (None, None, None, None, None, None, warnings_list)
+
         matches = np.concatenate(all_matches, axis=0)
 
         src_matches = src_keypoints_valid[matches[:, 0]]
@@ -626,7 +644,7 @@ def feature_match(
         # Check here whether any cells with no projective ransac matches
         if len(empty_projective_cells) == 1:
             missing_row, missing_col = empty_projective_cells[0]
-            pseudo_keypoint = _estimate_missing_keypoint(
+            pseudo_keypoint, warnings_list = _estimate_missing_keypoint(
                 src_matches[inliers],
                 missing_row,
                 missing_col,
@@ -635,6 +653,10 @@ def feature_match(
                 split_y,
                 split_x,
             )
+
+            if len(warnings_list_new) > 0:
+                warnings_list.extend(warnings_list_new)
+                return (None, None, None, None, None, None, warnings_list)
 
             # print("psuedo-kp added at ", pseudo_keypoint)
 
@@ -743,7 +765,7 @@ def feature_match(
     #    src_image, dst_image, matches, src_keypoints_valid, shifted_dst_keypoints_valid
     # )
 
-    print("Final projective transform matches")
+    # print("Final projective transform matches")
     fig = check_feature_matches(
         src_image, dst_image, inlier_matches, src_matches, dst_matches
     )
@@ -767,11 +789,11 @@ def check_projective_denominator(H, image_shape):
 
     denominator = corners @ H[2, :]
 
-    print("Corner denominators:", denominator)
+    # print("Corner denominators:", denominator)
 
     crosses_infinity = denominator.min() <= 0 <= denominator.max()
 
-    print("Crosses line at infinity:", crosses_infinity)
+    # print("Crosses line at infinity:", crosses_infinity)
 
     return denominator
 
@@ -783,12 +805,6 @@ def check_transformed_corners(H, image_shape):
     corners = np.float32([[0, 0], [w, 0], [w, h], [0, h]]).reshape(-1, 1, 2)
 
     transformed = cv2.perspectiveTransform(corners, H).reshape(-1, 2)
-
-    print("Original corners:")
-    print(corners.reshape(-1, 2))
-
-    print("\nTransformed corners:")
-    print(transformed)
 
     return transformed
 
@@ -804,8 +820,6 @@ def check_image_coverage(H, image_shape):
     warped_mask = cv2.warpPerspective(source_mask, H, (w, h))
 
     coverage = np.count_nonzero(warped_mask) / (w * h)
-
-    print(f"Image coverage: {coverage:.3f}")
 
     if coverage <= 0.73:
         return False
@@ -860,12 +874,12 @@ def transform(transform_matrix, src_image, dst_image):
     """Transforms the COLOUR image using the defined projective transform model"""
     transformed_image = transform_image(transform_matrix, src_image, dst_image)
 
-    fig, ax = plt.subplots()
-    ax.imshow(transformed_image)
-    ax.set_title("Registered Image")
+    # fig, ax = plt.subplots()
+    # ax.imshow(transformed_image)
+    # ax.set_title("Registered Image")
 
-    fig, ax = plt.subplots()
-    ax.imshow(cv2.cvtColor(dst_image, cv2.COLOR_BGR2RGB))
-    ax.set_title("Target Reference Image")
+    # fig, ax = plt.subplots()
+    # ax.imshow(cv2.cvtColor(dst_image, cv2.COLOR_BGR2RGB))
+    # ax.set_title("Target Reference Image")
 
     return transformed_image, transform_matrix

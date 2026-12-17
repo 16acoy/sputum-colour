@@ -39,4 +39,5 @@ START.md
 **/.DS_Store
 results/
 results_mini/
+results_error_test/
 dvc.yaml

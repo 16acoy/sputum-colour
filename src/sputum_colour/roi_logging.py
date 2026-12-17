@@ -2,6 +2,7 @@ import pandas as pd
 from cv2 import imwrite, polylines
 import pickle
 from sputum_colour import data_loading
+import json
 
 
 class ROIPipelineError(Exception):
@@ -10,9 +11,6 @@ class ROIPipelineError(Exception):
     def __init__(self, message):
         self.message = message
         super().__init__(self.message)
-
-
-# Usage = roi_logging.roi_error_fallback('Error', "reg_method = 'intensity' is a deprecated method", 1, results_dir, filename, i, eval_subset_filenames)
 
 
 def roi_error_fallback(
@@ -41,6 +39,7 @@ def roi_error_fallback(
     inverse_transformed_mask=None,
     jaccard=None,
     dice=None,
+    eval_mode=True,
 ):
     """Write eval metric file with available stats, and assign None to remaining eval stages that cannot be reached"""
 
@@ -60,7 +59,10 @@ def roi_error_fallback(
                 valid_homography_flag=valid_homography_flag,
             )
 
-            # TODO - Fallback to ground truth label as ROI
+            if eval_mode == True:
+                pass
+
+                # TODO - Fallback to ground truth label as ROI
         elif stage == 2:
             save_roi_stage_2_results(
                 results_dir,
@@ -80,9 +82,28 @@ def roi_error_fallback(
                 jaccard,
                 dice,
             )
-            # TODO - Fallback to ground truth label as ROI
+            if eval_mode == True:
+                pass
+                # TODO - Fallback to ground truth label as ROI
 
     # Write to log file indicating the error- using error_type, error_message params
+    log_path = f"{results_dir}/log_files/log_file.json"
+    if error_type == "Warning":
+        log_message = f"WARNING: {error_message}"
+    elif error_type == "Error":
+        log_message = f"ERROR: {error_message}"
+    else:
+        return
+
+    try:
+        with open(log_path, "r") as file:
+            log_data = json.load(file)
+    except FileNotFoundError:
+        log_data = {}
+
+    log_data.setdefault(filename, []).append(log_message)
+    with open(log_path, "w") as file:
+        json.dump(log_data, file, indent=2)
 
 
 def save_roi_stage_1_results(
@@ -193,10 +214,12 @@ def save_roi_stage_2_results(
     # Extra eval - save all bounding box lines images for analysis
 
     if vert_lines_fig is not None:
-        vert_lines_fig.savefig(f"{results_dir}/valid_vertical_hough_lines/{filename}")
+        pass
+        # vert_lines_fig.savefig(f"{results_dir}/valid_vertical_hough_lines/{filename}")
 
     if hor_lines_fig is not None:
-        hor_lines_fig.savefig(f"{results_dir}/valid_horizontal_hough_lines/{filename}")
+        pass
+        # hor_lines_fig.savefig(f"{results_dir}/valid_horizontal_hough_lines/{filename}")
 
     # Save ONLY subset images to results dir
     if filename in eval_subset_filenames:

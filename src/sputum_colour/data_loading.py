@@ -35,7 +35,7 @@ def imread_compatible(path, printit=False):
             cv2.cvtColor(img_rgb, cv2.COLOR_RGB2GRAY),
         )
         print(f"{path} successfully loaded as a HEIF image and converted to cv2.")
-        return cv_image
+        return cv_image, None  # TODO - Grey conversion
 
     except Exception as e:
         print(f"Could not decode {path}: {e}")
@@ -214,8 +214,17 @@ def get_region_mask(target_image, vertices_df_row, num_regions=1):
     print(target_image.shape)
     h_target, w_target, channels = target_image.shape
 
+    warnings_list = []
+
     for n in range(num_regions):
-        print("doing region" + str(n))
+        if len(vertices_df_row["regions"]) == 0:
+            warnings_list.append(
+                (
+                    "Error",
+                    "No ground truth label found for image. Final eval metrics skipped.",
+                )
+            )
+            return None, warnings_list
 
         shape_type = vertices_df_row["regions"][n]["shape_attributes"]
         if shape_type["name"] == "point":
@@ -245,7 +254,7 @@ def get_region_mask(target_image, vertices_df_row, num_regions=1):
         # Closing all open windows
         # cv2.destroyAllWindows()
 
-    return masks
+    return masks, warnings_list
 
 
 ######################
@@ -365,7 +374,7 @@ def get_rough_masks(target_image):
     rough_target_mask_df = load_label_json_file(rough_target_mask_path)
 
     rough_target_mask_row = rough_target_mask_df.iloc[0]
-    masks = get_region_mask(target_image, rough_target_mask_row, num_regions=2)
+    masks, _ = get_region_mask(target_image, rough_target_mask_row, num_regions=2)
     tube_target_mask = masks[0]
     card_target_mask = masks[1]
 
@@ -384,7 +393,7 @@ def get_rough_masks_2(target_image):
     rough_target_mask_df = load_label_json_file(rough_target_mask_path)
 
     rough_target_mask_row = rough_target_mask_df.iloc[0]
-    masks = get_region_mask(target_image, rough_target_mask_row, num_regions=3)
+    masks, _ = get_region_mask(target_image, rough_target_mask_row, num_regions=3)
     roi_mask = masks[0]
     midpoint = masks[2]
 
@@ -412,12 +421,15 @@ def get_roi_ground_truth_label(filename, site, target_image, paths_df):
     file_roi_row = rois_df[rois_df["filename"] == filename]
     file_roi_row = file_roi_row.reset_index(drop=True, inplace=False).iloc[0]
 
-    masks = get_region_mask(
+    masks, warnings_list = get_region_mask(
         target_image,
         file_roi_row,
         num_regions=1,  # NOTE - target_image is only used to determine shape but isn't actually the original image the mask was made for
     )
 
-    roi_label_mask = masks[0]
+    try:
+        roi_label_mask = masks[0]
+    except:
+        roi_label_mask = None
 
-    return roi_label_mask
+    return roi_label_mask, warnings_list

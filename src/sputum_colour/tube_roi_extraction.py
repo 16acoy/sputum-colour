@@ -133,10 +133,10 @@ def get_valid_line_pairs(pair_distances, t_low, t_high):
     pairs_valid = {
         k: v for k, v in pair_distances.items() if v >= t_low and v <= t_high
     }
-    print("Num valid pairs: ", len(pairs_valid))
-    print("distances:", pairs_valid.items())
+    # print("Num valid pairs: ", len(pairs_valid))
+    # print("distances:", pairs_valid.items())
     key_pairs_valid = [k for k, v in pairs_valid.items()]  # tuples of valid keys
-    print(key_pairs_valid)
+    # print(key_pairs_valid)
 
     return key_pairs_valid
 
@@ -225,8 +225,8 @@ def _get_valid_line_pairs_in_edge_batches(
 
         # Optionally display the current batch number for debugging
         # or monitoring the progress of the search.
-        if print_batches:
-            print("batch", batch_num)
+        # if print_batches:
+        # print("batch", batch_num)
 
         # Store the line pairs generated during this batch.
         new_pair_keys = []
@@ -307,7 +307,7 @@ def plot_valid_lines(image, lines, key_pairs_valid):
 
     if key_pairs_valid is not None:
         key_lines_valid = set(itertools.chain(*key_pairs_valid))  # list of valid keys
-        print(key_lines_valid)
+        # print(key_lines_valid)
         lines_valid = [lines[i] for i in key_lines_valid]  # list of valid lines
     else:
         lines_valid = lines
@@ -403,6 +403,93 @@ def _get_valid_tube_boxes_from_extents(
             )
 
     return valid_boxes  # list of ((vert_line_1_key, vert_line_2_key), (hor_line_1_key, hor_line_2_key))
+
+
+# NOTE - This QC stage was implemented for research but not completed as deemed too difficult to detect
+def check_floating_sputum(image, bounding_box_key_pairs, vert_lines, hor_lines):
+    ((vert_line_1_key, vert_line_2_key), (hor_line_1_key, hor_line_2_key)) = (
+        bounding_box_key_pairs
+    )
+    vert_line_1 = vert_lines[vert_line_1_key]
+    vert_line_2 = vert_lines[vert_line_2_key]
+    hor_line_1 = hor_lines[hor_line_1_key]
+    hor_line_2 = hor_lines[hor_line_2_key]
+
+    # Get low + high x values of vertical lines
+    # Get low + high y vals of hor lines
+    # Form rectangle with correct pairs of values, store into x_points array and y_points array
+    left_vertical_line = min(
+        (vert_line_1, vert_line_2), key=lambda line: np.mean(line[1])
+    )
+    right_vertical_line = max(
+        (vert_line_1, vert_line_2), key=lambda line: np.mean(line[1])
+    )
+    top_horizontal_line = min(
+        (hor_line_1, hor_line_2), key=lambda line: np.mean(line[0])
+    )
+    bottom_horizontal_line = max(
+        (hor_line_1, hor_line_2), key=lambda line: np.mean(line[0])
+    )
+
+    x_min = np.max(left_vertical_line[1]) + 30
+    x_max = np.min(right_vertical_line[1]) - 30
+    y_min = np.max(top_horizontal_line[0]) + 30
+    y_max = np.min(bottom_horizontal_line[0]) - 30
+    x_points = [x_min, x_max, x_max, x_min]
+    y_points = [y_min, y_min, y_max, y_max]
+
+    point_array = data_loading.get_point_array(x_points, y_points).astype(np.int32)
+
+    # Convert polylines to mask using cv2
+    h_target, w_target = image.shape[:2]
+    mask = np.zeros((h_target, w_target), dtype=np.uint8)
+    cv2.fillPoly(mask, [point_array], color=1)
+
+    blurred = cv2.bilateralFilter(image, d=9, sigmaColor=75, sigmaSpace=75)
+    blurred = cv2.bilateralFilter(image, d=9, sigmaColor=75, sigmaSpace=75)
+
+    edge_only_image = cv2.Canny(
+        blurred,
+        threshold1=20,
+        threshold2=30,
+    )
+
+    fig, ax = plt.subplots()
+    ax.imshow(edge_only_image)
+    ax.set_title("All edges for floating sputum")
+    plt.show()
+
+    lines = cv2.HoughLinesP(
+        edge_only_image,
+        1.0,
+        0.017453292519943295,
+        25,
+        minLineLength=20,
+        maxLineGap=25,
+    )
+
+    lines_in_tube_mask = []
+    if lines is not None:
+        for line in lines:
+            x1, y1, x2, y2 = line.tolist()
+            # Check if start and end of detected line are within rough target mask for test tube
+            if mask[y1][x1] == 1 and mask[y2][x2] == 1:
+                lines_in_tube_mask.append(line)
+
+    src_copy = image.copy()
+    for line in lines_in_tube_mask:
+        x1, y1, x2, y2 = line.tolist()
+        cv2.line(src_copy, (x1, y1), (x2, y2), (0, 0, 0), 3)
+
+    fig, ax = plt.subplots()
+    if src_copy.ndim == 2:
+        ax.imshow(src_copy, cmap="gray")
+    else:
+        ax.imshow(cv2.cvtColor(src_copy, cv2.COLOR_BGR2RGB))
+    ax.set_title("All hough lines for floating sputum")
+    plt.show()
+
+    return lines_in_tube_mask
 
 
 def choose_final_valid_midpoint(key_pairs_valid, lines, pair_midpoints):
@@ -559,6 +646,10 @@ def get_valid_tube_midpoint(
             ((vert_line_1_key, vert_line_2_key), (hor_line_1_key, hor_line_2_key)) = (
                 valid_boxes[0]
             )
+
+            # NOTE - This QC stage was implemented for research but not completed as deemed too difficult to detect
+            # check_floating_sputum(image, ((vert_line_1_key, vert_line_2_key), (hor_line_1_key, hor_line_2_key)), ordered_vertical_lines, ordered_horizontal_lines)
+
             midpoint_x = choose_final_valid_midpoint(
                 [(vert_line_1_key, vert_line_2_key)],
                 ordered_vertical_lines,
@@ -626,7 +717,7 @@ def transform_predicted_roi(model_filename, translated_mask):
     try:
         with open(model_filename, "rb") as file:
             loaded_model = pickle.load(file)
-        print("Model loaded successfully.")
+        # print("Model loaded successfully.")
     except FileNotFoundError:
         warnings_list.append(f"Model file '{model_filename}' not found.")
     except Exception as e:
