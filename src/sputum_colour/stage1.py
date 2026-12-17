@@ -172,7 +172,7 @@ def main(
                         avg_num_of_matches_per_dst_keypoint,
                         fig,
                         transformed_image,
-                        transform_model,
+                        transform_matrix,
                         valid_homography_flag,
                     )
                 elif msg_type == "Error":

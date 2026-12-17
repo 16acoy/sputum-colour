@@ -43,7 +43,7 @@ def roi_error_fallback(
 ):
     """Write eval metric file with available stats, and assign None to remaining eval stages that cannot be reached"""
 
-    if error_type == "error":
+    if error_type == "Error":
         if stage == 1:
             save_roi_stage_1_results(
                 results_dir,
@@ -248,7 +248,7 @@ def save_roi_stage_2_results(
             if success == 0:
                 print(f"Error saving final ROI image for {filename}")
 
-    # Save all masks to roi_masks directory for donwstream use
+    # Save all masks to roi_masks directory for downstream use
     if inverse_transformed_mask is not None:
         success = imwrite(
             f"{results_dir}/roi_masks/image_{image_num}.jpg",

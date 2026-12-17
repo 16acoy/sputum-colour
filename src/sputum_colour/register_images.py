@@ -229,7 +229,10 @@ def transform_image(transform_matrix, image1, image2):
 
     # Warp source image into destination image coordinates
     warped = cv2.warpPerspective(
-        image1, transform_matrix, (image2.shape[1], image2.shape[0])
+        image1,
+        transform_matrix,
+        (image2.shape[1], image2.shape[0]),
+        borderMode=cv2.BORDER_REPLICATE,
     )
 
     # new_image = img_as_ubyte(warped)
