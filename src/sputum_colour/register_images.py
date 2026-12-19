@@ -167,6 +167,7 @@ def check_feature_matches(src_image, dst_image, matches, src_keypoints, dst_keyp
         ax=ax,
     )
     ax.set_title("Keypoint Matches")
+    plt.close(fig)
     # plt.show()
 
     return fig

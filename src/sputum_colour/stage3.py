@@ -43,17 +43,25 @@ def main(
     else:
         raise roi_logging.ROIPipelineError("Sample range not valid.")
 
-    # Build a 256-value float32 lookup table once for sRGB to linear RGB conversion
-    rgb_conversion_lut = np.arange(256, dtype=np.float32) / 255.0
-    rgb_conversion_lut = np.where(
-        rgb_conversion_lut <= 0.04045,
-        rgb_conversion_lut / 12.92,
-        np.power((rgb_conversion_lut + 0.055) / 1.055, 2.4),
+    # Build a 256-value float32 lookup table once for sRGB/P3 to linear RGB conversion
+    linear_conversion_lut = np.arange(256, dtype=np.float32) / 255.0
+    linear_conversion_lut = np.where(
+        linear_conversion_lut <= 0.04045,
+        linear_conversion_lut / 12.92,
+        np.power((linear_conversion_lut + 0.055) / 1.055, 2.4),
+    )
+
+    display_p3_to_srgb = np.array(
+        [
+            [1.2249, -0.2247, 0.0],
+            [-0.0420, 1.0419, 0.0],
+            [-0.0197, -0.0786, 1.0979],
+        ],
+        dtype=np.float32,
     )
 
     for i in measure_each(sample_range_list, "stage2.image"):
         filename = all_metadata[f"image_{i}.jpg"]["filename"]
-        site = all_metadata[f"image_{i}.jpg"]["site"]
 
         src_image, src_image_grey = data_loading.imread_compatible(
             f"{dir_path}/image_{i}.jpg"
@@ -71,11 +79,26 @@ def main(
             )
             continue
 
-        # Convert sRGB image to linear RGB
-        linear_rgb_src_image = cv2.LUT(src_image, rgb_conversion_lut)
+        colour_profile = all_metadata[f"image_{i}.jpg"]["colour_profile"]
+        if colour_profile != "Display P3" and colour_profile != "Fallback sRGB":
+            colour_logging.colour_error_fallback(
+                "Error",
+                "Image colour profile not handled",
+                3,
+                results_dir,
+                filename,
+                i,
+                eval_subset_filenames,
+            )
+            continue
+
+        # Convert to linear P3/sRGB
+        linear_src_image = cv2.LUT(src_image, linear_conversion_lut)
+
+        # NOTE - DON'T convert linear P3 to linear sRGB - do this at the end for max precision
 
         cont_img, grey_card_ref_levels, warnings_list = colour_norm.grey_card_sample(
-            linear_rgb_src_image, src_image_grey
+            linear_src_image, src_image_grey
         )
 
         error_flag = False
@@ -106,9 +129,107 @@ def main(
         if error_flag == True:
             continue
 
-        illumination_models, board_ref_levels = colour_norm.fit_illumination_models(
-            linear_rgb_src_image, seed
+        illumination_models, board_ref_levels, board_pixels, warnings_list = (
+            colour_norm.fit_illumination_models(linear_src_image, seed)
         )
 
-        # colour_norm.flat_field_correct(r/g/b1, r/g/b2)
-        # colour_norm.tone_normalisation()
+        error_flag = False
+        for msg_type, msg in warnings_list:
+            if msg_type == "Warning":
+                colour_logging.colour_error_fallback(
+                    "Warning",
+                    msg,
+                    3,
+                    results_dir,
+                    filename,
+                    i,
+                    eval_subset_filenames,
+                    cont_img,
+                    board_pixels,
+                )
+            elif msg_type == "Error":
+                colour_logging.colour_error_fallback(
+                    "Error",
+                    msg,
+                    3,
+                    results_dir,
+                    filename,
+                    i,
+                    eval_subset_filenames,
+                    cont_img,
+                    board_pixels,
+                )
+                error_flag = True
+        if error_flag == True:
+            continue
+
+        flat_field_corrected_image, warnings_list = colour_norm.flat_field_correct(
+            illumination_models, board_ref_levels, linear_src_image
+        )
+
+        error_flag = False
+        for msg_type, msg in warnings_list:
+            if msg_type == "Warning":
+                colour_logging.colour_error_fallback(
+                    "Warning",
+                    msg,
+                    3,
+                    results_dir,
+                    filename,
+                    i,
+                    eval_subset_filenames,
+                    cont_img,
+                    board_pixels,
+                    flat_field_corrected_image,
+                )
+            elif msg_type == "Error":
+                colour_logging.colour_error_fallback(
+                    "Error",
+                    msg,
+                    3,
+                    results_dir,
+                    filename,
+                    i,
+                    eval_subset_filenames,
+                    cont_img,
+                    board_pixels,
+                    flat_field_corrected_image,
+                )
+                error_flag = True
+        if error_flag == True:
+            continue
+
+        # print('are corrected and non the same?', np.all(flat_field_corrected_image == linear_src_image))
+
+        normalised_image = colour_norm.tone_normalisation(
+            flat_field_corrected_image, grey_card_ref_levels, board_ref_levels
+        )
+
+        colour_profile = all_metadata[f"image_{i}.jpg"]["colour_profile"]
+        if colour_profile == "Display P3":
+            linear_p3 = np.ascontiguousarray(normalised_image[:, :, ::-1])
+            linear_rgb = linear_p3 @ display_p3_to_srgb.T
+            linear_rgb_norm = np.ascontiguousarray(linear_rgb[:, :, ::-1])
+
+        else:
+            linear_rgb_norm = normalised_image
+
+        output_linear = np.clip(linear_rgb_norm, 0.0, 1.0)
+        output_srgb = np.where(
+            output_linear <= 0.0031308,
+            12.92 * output_linear,
+            1.055 * np.power(output_linear, 1.0 / 2.4) - 0.055,
+        )
+
+        output_uint8 = np.rint(output_srgb * 255).astype(np.uint8)
+
+        colour_logging.save_colour_stage_3_results(
+            results_dir,
+            filename,
+            i,
+            eval_subset_filenames,
+            cont_img,
+            board_pixels,
+            flat_field_corrected_image * 255,
+            output_uint8,
+        )

@@ -1,4 +1,4 @@
-from PIL import Image
+from PIL import Image, ImageCms
 from PIL.ExifTags import TAGS
 import re
 import pandas as pd
@@ -8,7 +8,9 @@ import numpy as np
 import json
 import os
 import matplotlib.pyplot as plt
+import io
 
+from sputum_colour import roi_logging
 from sputum_colour.performance import monitored
 
 
@@ -123,6 +125,8 @@ def get_lighting_location(filename):
 def extract_metadata(
     file_num, filename, dir_path, site, photographer, lighting_location
 ):
+
+    warnings_list = []
     metadata_dict = {}
     # Define desired keys
     keys = [
@@ -180,7 +184,30 @@ def extract_metadata(
     if "date" not in metadata_dict or pd.isnull(metadata_dict["date"]):
         metadata_dict["date"] = None
 
-    return metadata_dict
+    # Get colour profile from ICC data
+    colour_profile = img.info.get("icc_profile")
+    if not colour_profile:
+        metadata_dict["colour_profile"] = "Fallback sRGB"
+        warnings_list.append(
+            ("Warning", f"Invalid or unsupported ICC profile. Falling back to sRGB")
+        )
+    else:
+        try:
+            profile = ImageCms.ImageCmsProfile(io.BytesIO(colour_profile))
+            profile = profile.profile.profile_description
+            if profile != "Display P3":
+                warnings_list.append(
+                    "Error", f"Non handled ICC profile (colour space) found."
+                )
+        except OSError as exc:
+            warnings_list.append(
+                "Warning", f"Invalid or unsupported ICC profile. Falling back to sRGB"
+            )
+            profile = "Fallback sRGB"
+
+        metadata_dict["colour_profile"] = str(profile).strip()
+
+    return metadata_dict, warnings_list
 
 
 # Load label annotation data from JSON files
@@ -211,7 +238,6 @@ def get_point_array(x_points, y_points):
 def get_region_mask(target_image, vertices_df_row, num_regions=1):
     # Retrieve polyline points and store in numpy array of (x,y) coords
     masks = []
-    print(target_image.shape)
     h_target, w_target, channels = target_image.shape
 
     warnings_list = []
@@ -263,13 +289,12 @@ def get_region_mask(target_image, vertices_df_row, num_regions=1):
 
 
 @monitored
-def data_collection(task="roi_extraction"):
+def data_collection(results_dir, task="roi_extraction"):
     paths_df = pd.read_csv("../files/paths.csv")
 
     target_image_path = paths_df[paths_df["path_type"] == "target_image_raw"].iloc[0][
         "path"
     ]
-    print(target_image_path)
     dst_image, dst_image_grey = imread_compatible(target_image_path)
     # Get resolution of image
     h_target, w_target, channels = dst_image.shape
@@ -330,6 +355,8 @@ def data_collection(task="roi_extraction"):
 
     all_files = []
     all_metadata = {}
+    eval_paths_df = pd.read_csv("../files/roi_eval_subset.csv")
+    eval_subset_filenames = eval_paths_df["filename"].values
 
     file_num = 0
 
@@ -337,15 +364,35 @@ def data_collection(task="roi_extraction"):
         dir_path = all_paths[i]
         site = all_sites[i]
         photographer = all_photographers[i]
-        print(dir_path)
 
         filenames = os.listdir(dir_path)
         for filename in filenames:
             lighting_location = get_lighting_location(filename)
-            metadata_dict = extract_metadata(
+            metadata_dict, warnings_list = extract_metadata(
                 file_num, filename, dir_path, site, photographer, lighting_location
             )
             all_metadata[f"image_{file_num}.jpg"] = metadata_dict
+
+            error_flag = False
+            for msg_type, msg in warnings_list:
+                if msg_type == "Warning":
+                    roi_logging.roi_error_fallback(
+                        "Warning",
+                        msg,
+                        1,
+                        results_dir,
+                        filename,
+                        i,
+                        eval_subset_filenames,
+                    )
+                elif msg_type == "Error":
+                    # Currently only if projective denom check has failed - still do not pass transformed image to be saved!!
+                    roi_logging.roi_error_fallback(
+                        "Error", msg, 1, results_dir, filename, i, eval_subset_filenames
+                    )
+                    error_flag = True
+            if error_flag == True:
+                continue
 
             src_image, src_image_grey = imread_compatible(f"{dir_path}/{filename}")
 

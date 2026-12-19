@@ -77,8 +77,6 @@ def main(
             f"{dir_path}/image_{i}.jpg"
         )
 
-        print("reached after reading tranformed image")
-
         if type(src_image) is not np.ndarray:
             roi_logging.roi_error_fallback(
                 "Error",
@@ -103,8 +101,6 @@ def main(
             canny_threshold2=canny_threshold2,
             canny_aperture_size=canny_aperture_size,
         )
-
-        print("reached after edge detection")
 
         (
             lines_in_tube_mask_vert,
@@ -161,7 +157,6 @@ def main(
             continue
 
         # Draw hough lines on image for eval
-        print("reached after hough lines")
         lines_image = src_image.copy()
         for linee in lines_in_tube_mask:
             x1, y1, x2, y2 = linee.tolist()
@@ -185,8 +180,6 @@ def main(
             test_tube_hor_t_high,
             valid_line_filtering_method,
         )
-
-        print("reached after tube detection")
 
         error_flag = False
         for msg_type, msg in warnings_list:

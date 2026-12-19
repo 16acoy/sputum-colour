@@ -43,8 +43,8 @@ def main(
 
     cv2.setRNGSeed(seed)
 
-    (dst_image, dst_image_grey), all_files, all_metadata = (
-        data_loading.data_collection()
+    (dst_image, dst_image_grey), all_files, all_metadata = data_loading.data_collection(
+        results_dir
     )
 
     dst_image_grey_processed = register_images.pre_process_image(dst_image_grey)

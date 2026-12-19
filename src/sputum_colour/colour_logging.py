@@ -21,10 +21,12 @@ def colour_error_fallback(
     filename,
     image_num,
     eval_subset_filenames,
-    cont_img,
+    cont_img=None,
+    board_pixels=None,
+    flat_field_corrected_image=None,
+    tone_normalised_image=None,
 ):
 
-    print(error_type)
     if error_type == "Error":
         if stage == 3:
             save_colour_stage_3_results(
@@ -33,6 +35,9 @@ def colour_error_fallback(
                 image_num,
                 eval_subset_filenames,
                 cont_img,
+                board_pixels,
+                flat_field_corrected_image,
+                tone_normalised_image,
             )
 
         elif stage == 4:
@@ -41,6 +46,10 @@ def colour_error_fallback(
                 filename,
                 image_num,
                 eval_subset_filenames,
+                cont_img,
+                board_pixels,
+                flat_field_corrected_image,
+                tone_normalised_image,
             )
 
     # Write to log file indicating the error- using error_type, error_message params
@@ -67,7 +76,14 @@ def colour_error_fallback(
 
 
 def save_colour_stage_3_results(
-    results_dir, filename, image_num, eval_subset_filenames, cont_img=None
+    results_dir,
+    filename,
+    image_num,
+    eval_subset_filenames,
+    cont_img=None,
+    board_pixels=None,
+    flat_field_corrected_image=None,
+    tone_normalised_image=None,
 ):
     """Any None values indicate a failure before/at this pipeline stage"""
     # Save eval metrics and images to results dir for this image
@@ -90,6 +106,30 @@ def save_colour_stage_3_results(
         success = imwrite(
             f"{results_dir}/contours/image_{image_num}.jpg",
             cont_img,
+        )
+        if success == 0:
+            print(f"Error saving image_{image_num}.jpg")
+
+    if board_pixels is not None:
+        success = imwrite(
+            f"{results_dir}/board_pixels/image_{image_num}.jpg",
+            board_pixels,
+        )
+        if success == 0:
+            print(f"Error saving image_{image_num}.jpg")
+
+    if flat_field_corrected_image is not None:
+        success = imwrite(
+            f"{results_dir}/flat_field_corrected_images/image_{image_num}.jpg",
+            flat_field_corrected_image,
+        )
+        if success == 0:
+            print(f"Error saving image_{image_num}.jpg")
+
+    if tone_normalised_image is not None:
+        success = imwrite(
+            f"{results_dir}/tone_normalised_images/image_{image_num}.jpg",
+            tone_normalised_image,
         )
         if success == 0:
             print(f"Error saving image_{image_num}.jpg")

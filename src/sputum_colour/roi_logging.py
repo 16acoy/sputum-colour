@@ -137,7 +137,6 @@ def save_roi_stage_1_results(
     )
 
     # Save ONLY subset images to results dir
-    print(eval_subset_filenames)
     if filename in eval_subset_filenames:
         if feature_match_fig is not None:
             feature_match_fig.savefig(f"{results_dir}/feature_matches/{filename}")
