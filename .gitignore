@@ -40,4 +40,5 @@ START.md
 results/
 results_mini/
 results_error_test/
+results_norm/
 dvc.yaml

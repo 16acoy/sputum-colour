@@ -43,7 +43,7 @@ def roi_error_fallback(
 ):
     """Write eval metric file with available stats, and assign None to remaining eval stages that cannot be reached"""
 
-    if error_type == "error":
+    if error_type == "Error":
         if stage == 1:
             save_roi_stage_1_results(
                 results_dir,
