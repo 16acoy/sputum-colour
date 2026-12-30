@@ -3314,6 +3314,7 @@ dependencies = [
     { name = "pillow-heif" },
     { name = "scikit-image" },
     { name = "scikit-learn" },
+    { name = "scipy" },
 ]
 
 [package.dev-dependencies]
@@ -3336,6 +3337,7 @@ requires-dist = [
     { name = "pillow-heif", specifier = ">=1.8.1" },
     { name = "scikit-image", specifier = ">=0.26.0" },
     { name = "scikit-learn", specifier = ">=1.9.1" },
+    { name = "scipy", specifier = ">=1.15" },
 ]
 
 [package.metadata.requires-dev]

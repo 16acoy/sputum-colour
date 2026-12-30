@@ -5,6 +5,7 @@ from skimage.morphology import isotropic_opening
 from sputum_colour import colour_logging, data_loading
 from numpy.polynomial.polynomial import polyval2d
 from skimage.measure import ransac
+from scipy.optimize import minimize
 
 
 def get_intensity_candidate_card_mask(image_grey):
@@ -75,6 +76,8 @@ def check_for_clipping():
 
 #######################
 class IlluminationPolynomial:
+    # Standard np.polyfit() only fits 1D polynomials, not a bivariate surface z = p(x, y) - so we define this ourselves for clarity
+    # Any model called using RANSAC must expose both residuals() and from_estimate() methods
     @staticmethod
     def _design_matrix(x, y):
         return np.column_stack((np.ones_like(x), x, y, x * x, x * y, y * y))
@@ -102,6 +105,98 @@ class IlluminationPolynomial:
         c0, cx, cy, cxx, cxy, cyy = self.coefficients
         il_val = c0 + cx * x + cy * y + cxx * x**2 + cxy * x * y + cyy * y**2
         return il_val
+
+
+def _quadratic_domain_candidates(coefficients, x_bounds, y_bounds):
+    """Return candidate extrema where a minimum can occur in the domain."""
+    _, cx, cy, cxx, cxy, cyy = coefficients
+    x_min, x_max = x_bounds
+    y_min, y_max = y_bounds
+    candidates = [(x, y) for x in x_bounds for y in y_bounds]
+
+    for y in y_bounds:
+        if cxx > 0:
+            x = -(cx + cxy * y) / (2 * cxx)
+            if x_min <= x <= x_max:
+                candidates.append((x, y))
+
+    for x in x_bounds:
+        if cyy > 0:
+            y = -(cy + cxy * x) / (2 * cyy)
+            if y_min <= y <= y_max:
+                candidates.append((x, y))
+
+    hessian = np.array([[2 * cxx, cxy], [cxy, 2 * cyy]])
+    if np.linalg.matrix_rank(hessian) == 2:
+        stationary_point = np.linalg.solve(hessian, [-cx, -cy])
+        x, y = stationary_point
+        if x_min <= x <= x_max and y_min <= y <= y_max:
+            candidates.append((x, y))
+
+    return np.asarray(candidates)
+
+
+def _fit_positive_illumination_model(data, x_bounds, y_bounds):
+    """Refit robust inliers while keeping the quadratic positive over the image."""
+    x, y, values = data.T
+    if not np.isfinite(data).all():
+        raise RuntimeError("inlier data contains non-finite values")
+
+    design = IlluminationPolynomial._design_matrix(x, y)
+    if data.shape[0] < 6 or np.linalg.matrix_rank(design) < 6:
+        raise RuntimeError("inlier data does not support a full quadratic fit")
+
+    # Keep the divisor safely above zero in the later flat-field correction.
+    minimum_intensity = 1e-6
+    feasibility_tolerance = 1e-8
+    # The four corners provide an initially feasible set of domain constraints.
+    constraint_points = np.asarray(
+        [(x, y) for x in x_bounds for y in y_bounds],
+        dtype=float,
+    )
+    coefficients = np.array(
+        [max(float(np.mean(values)), minimum_intensity), 0, 0, 0, 0, 0]
+    )
+
+    # Check all possible extrema, adding any violating point as a new linear
+    # constraint until the constrained least-squares fit is feasible everywhere.
+    for _ in range(50):
+        constraint_design = IlluminationPolynomial._design_matrix(
+            constraint_points[:, 0], constraint_points[:, 1]
+        )
+        result = minimize(
+            lambda c: 0.5 * np.sum((design @ c - values) ** 2),
+            coefficients,
+            jac=lambda c: design.T @ (design @ c - values),
+            method="SLSQP",
+            constraints={
+                "type": "ineq",
+                "fun": lambda c, matrix=constraint_design: (
+                    matrix @ c - minimum_intensity
+                ),
+                "jac": lambda c, matrix=constraint_design: matrix,
+            },
+            options={"ftol": 1e-10, "maxiter": 500},
+        )
+        if not result.success:
+            raise RuntimeError(f"constrained fit failed: {result.message}")
+
+        coefficients = result.x
+        candidates = _quadratic_domain_candidates(coefficients, x_bounds, y_bounds)
+        candidate_design = IlluminationPolynomial._design_matrix(
+            candidates[:, 0], candidates[:, 1]
+        )
+        predictions = candidate_design @ coefficients
+        violating = candidates[predictions < minimum_intensity - feasibility_tolerance]
+        if len(violating) == 0:
+            # Offset the constant term only for any residual solver tolerance.
+            coefficients[0] += max(0.0, minimum_intensity - float(np.min(predictions)))
+            model = IlluminationPolynomial()
+            model.coefficients = coefficients
+            return model
+
+        constraint_points = np.unique(np.vstack((constraint_points, violating)), axis=0)
+    raise RuntimeError("constrained fit did not satisfy positivity over the image")
 
 
 def neutral_pixel_mask(data):
@@ -200,7 +295,15 @@ def fit_channel_illumination_model_on_board_mask(
         max_trials=1000,
     )
 
-    return model_robust
+    if model_robust is None or inliers is None:
+        return None
+
+    # Preserve RANSAC's outlier rejection, then impose positivity on its inliers.
+    return _fit_positive_illumination_model(
+        data[inliers],
+        (float(np.min(x_grid)), float(np.max(x_grid))),
+        (float(np.min(y_grid)), float(np.max(y_grid))),
+    )
 
 
 def get_board_ref_levels(channel, image, board_mask):
@@ -212,23 +315,6 @@ def get_board_ref_levels(channel, image, board_mask):
         medians = np.median(image[mask_bool], axis=0)
 
     return medians[channel]
-
-
-def apply_correction(
-    x_scaled, y_scaled, pixel_val, illumination_model, board_ref_level
-):
-    warnings_list = []
-    illumination = float(illumination_model.apply_model(x_scaled, y_scaled))
-
-    if not np.isfinite(illumination) or illumination <= 0:
-        warnings_list.append(
-            ("Error", f"Invalid predicted illumination {illumination}")
-        )
-        return None, warnings_list
-
-    corrected_val = (board_ref_level / illumination) * pixel_val
-
-    return corrected_val, warnings_list
 
 
 ######################
@@ -304,8 +390,8 @@ def fit_illumination_models(linear_rgb_image, seed):
     illumination_models = []
     board_ref_levels = []
     for channel in range(3):  # BGR
-        illumination_models.append(
-            fit_channel_illumination_model_on_board_mask(
+        try:
+            illumination_model = fit_channel_illumination_model_on_board_mask(
                 channel,
                 linear_rgb_image,
                 x_grid_full,
@@ -313,7 +399,24 @@ def fit_illumination_models(linear_rgb_image, seed):
                 board_mask_full,
                 seed,
             )
-        )
+        except RuntimeError as exc:
+            channel_name = "BGR"[channel]
+            warnings_list.append(
+                (
+                    "Error",
+                    f"Could not fit positive {channel_name} illumination model: {exc}",
+                )
+            )
+            return None, None, None, warnings_list
+
+        if illumination_model is None:
+            channel_name = "BGR"[channel]
+            warnings_list.append(
+                ("Error", f"RANSAC could not fit a {channel_name} illumination model.")
+            )
+            return None, None, None, warnings_list
+
+        illumination_models.append(illumination_model)
         board_ref_levels.append(
             get_board_ref_levels(channel, downsampled_image, board_mask)
         )
