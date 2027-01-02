@@ -133,8 +133,10 @@ def main(
                         filename,
                         i,
                         eval_subset_filenames,
-                        num_keypoints,
-                        avg_num_of_matches_per_dst_keypoint,
+                        num_keypoints=num_keypoints,
+                        avg_num_of_matches_per_dst_keypoint=(
+                            avg_num_of_matches_per_dst_keypoint
+                        ),
                     )
                 elif msg_type == "Error":
                     # DO not pass transform matrix yet until homography is checked
@@ -146,8 +148,10 @@ def main(
                         filename,
                         i,
                         eval_subset_filenames,
-                        num_keypoints,
-                        avg_num_of_matches_per_dst_keypoint,
+                        num_keypoints=num_keypoints,
+                        avg_num_of_matches_per_dst_keypoint=(
+                            avg_num_of_matches_per_dst_keypoint
+                        ),
                     )
                     error_flag = True
             if error_flag == True:
@@ -168,12 +172,14 @@ def main(
                         filename,
                         i,
                         eval_subset_filenames,
-                        num_keypoints,
-                        avg_num_of_matches_per_dst_keypoint,
-                        fig,
-                        transformed_image,
-                        transform_matrix,
-                        valid_homography_flag,
+                        num_keypoints=num_keypoints,
+                        avg_num_of_matches_per_dst_keypoint=(
+                            avg_num_of_matches_per_dst_keypoint
+                        ),
+                        feature_match_fig=fig,
+                        transformed_image=transformed_image,
+                        transform_model=transform_matrix,
+                        valid_homography_flag=valid_homography_flag,
                     )
                 elif msg_type == "Error":
                     # Currently only if projective denom check has failed - still do not pass transformed image to be saved!!
@@ -185,10 +191,12 @@ def main(
                         filename,
                         i,
                         eval_subset_filenames,
-                        num_keypoints,
-                        avg_num_of_matches_per_dst_keypoint,
-                        fig,
-                        valid_homography_flag,
+                        num_keypoints=num_keypoints,
+                        avg_num_of_matches_per_dst_keypoint=(
+                            avg_num_of_matches_per_dst_keypoint
+                        ),
+                        feature_match_fig=fig,
+                        valid_homography_flag=valid_homography_flag,
                     )
                     error_flag = True
             if error_flag == True:

@@ -126,6 +126,13 @@ def main(
         )
         num_lines_in_tube_mask = len(lines_in_tube_mask)
 
+        # Draw hough lines on image for eval
+        print("reached after hough lines")
+        lines_image = src_image.copy()
+        for linee in lines_in_tube_mask:
+            x1, y1, x2, y2 = linee.tolist()
+            lines_image = line(lines_image, (x1, y1), (x2, y2), (0, 0, 255))
+
         error_flag = False
         for msg_type, msg in warnings_list:
             if msg_type == "Warning":
@@ -137,10 +144,10 @@ def main(
                     filename,
                     i,
                     eval_subset_filenames,
-                    edges_image,
-                    num_lines_total,
-                    lines_image,
-                    num_lines_in_tube_mask,
+                    edges_image=edges_image,
+                    num_lines_total=num_lines_total,
+                    lines_image=lines_image,
+                    num_lines_in_tube_mask=num_lines_in_tube_mask,
                 )
             elif msg_type == "Error":
                 roi_logging.roi_error_fallback(
@@ -151,21 +158,14 @@ def main(
                     filename,
                     i,
                     eval_subset_filenames,
-                    edges_image,
-                    num_lines_total,
-                    lines_image,
-                    num_lines_in_tube_mask,
+                    edges_image=edges_image,
+                    num_lines_total=num_lines_total,
+                    lines_image=lines_image,
+                    num_lines_in_tube_mask=num_lines_in_tube_mask,
                 )
                 error_flag = True
         if error_flag == True:
             continue
-
-        # Draw hough lines on image for eval
-        print("reached after hough lines")
-        lines_image = src_image.copy()
-        for linee in lines_in_tube_mask:
-            x1, y1, x2, y2 = linee.tolist()
-            lines_image = line(lines_image, (x1, y1), (x2, y2), (0, 0, 255))
 
         (
             src_midpoint_pixel,
@@ -199,14 +199,14 @@ def main(
                     filename,
                     i,
                     eval_subset_filenames,
-                    edges_image,
-                    num_lines_total,
-                    lines_image,
-                    num_lines_in_tube_mask,
-                    num_vert_lines,
-                    vert_lines_fig,
-                    num_hor_lines,
-                    hor_lines_fig,
+                    edges_image=edges_image,
+                    num_lines_total=num_lines_total,
+                    lines_image=lines_image,
+                    num_lines_in_tube_mask=num_lines_in_tube_mask,
+                    num_vert_lines=num_vert_lines,
+                    vert_lines_fig=vert_lines_fig,
+                    num_hor_lines=num_hor_lines,
+                    hor_lines_fig=hor_lines_fig,
                 )
             elif msg_type == "Error":
                 roi_logging.roi_error_fallback(
@@ -217,14 +217,14 @@ def main(
                     filename,
                     i,
                     eval_subset_filenames,
-                    edges_image,
-                    num_lines_total,
-                    lines_image,
-                    num_lines_in_tube_mask,
-                    num_vert_lines,
-                    vert_lines_fig,
-                    num_hor_lines,
-                    hor_lines_fig,
+                    edges_image=edges_image,
+                    num_lines_total=num_lines_total,
+                    lines_image=lines_image,
+                    num_lines_in_tube_mask=num_lines_in_tube_mask,
+                    num_vert_lines=num_vert_lines,
+                    vert_lines_fig=vert_lines_fig,
+                    num_hor_lines=num_hor_lines,
+                    hor_lines_fig=hor_lines_fig,
                 )
                 error_flag = True
         if error_flag == True:
@@ -258,14 +258,14 @@ def main(
                 filename,
                 i,
                 eval_subset_filenames,
-                edges_image,
-                num_lines_total,
-                lines_image,
-                num_lines_in_tube_mask,
-                num_vert_lines,
-                vert_lines_fig,
-                num_hor_lines,
-                hor_lines_fig,
+                edges_image=edges_image,
+                num_lines_total=num_lines_total,
+                lines_image=lines_image,
+                num_lines_in_tube_mask=num_lines_in_tube_mask,
+                num_vert_lines=num_vert_lines,
+                vert_lines_fig=vert_lines_fig,
+                num_hor_lines=num_hor_lines,
+                hor_lines_fig=hor_lines_fig,
             )
 
         else:
@@ -286,14 +286,14 @@ def main(
                         filename,
                         i,
                         eval_subset_filenames,
-                        edges_image,
-                        num_lines_total,
-                        lines_image,
-                        num_lines_in_tube_mask,
-                        num_vert_lines,
-                        vert_lines_fig,
-                        num_hor_lines,
-                        hor_lines_fig,
+                        edges_image=edges_image,
+                        num_lines_total=num_lines_total,
+                        lines_image=lines_image,
+                        num_lines_in_tube_mask=num_lines_in_tube_mask,
+                        num_vert_lines=num_vert_lines,
+                        vert_lines_fig=vert_lines_fig,
+                        num_hor_lines=num_hor_lines,
+                        hor_lines_fig=hor_lines_fig,
                     )
                     continue
 

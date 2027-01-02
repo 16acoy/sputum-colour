@@ -549,8 +549,9 @@ def get_valid_tube_midpoint(
         )
         return (None, None, None, None, None, warnings_list)
 
-    # fig1 = plot_valid_lines(image, ordered_vertical_lines, None)
-    # fig2 = plot_valid_lines(image, ordered_horizontal_lines, None)
+    print("oriented lines:")
+    fig1 = plot_valid_lines(image, ordered_vertical_lines, None)
+    fig2 = plot_valid_lines(image, ordered_horizontal_lines, None)
 
     batch_size = 10
     bounding_box_filtering = valid_line_filtering_method == "bounding_box"
@@ -574,7 +575,9 @@ def get_valid_tube_midpoint(
 
     # Warnings list returned from _get_valid_line_pairs_in_edge_batches is only relevant for horizontal lines, so instead check manually
     if len(x_key_pairs_valid) == 0:
-        warnings_list.append(("Error", "No valid vertical hough line pairs detected."))
+        warnings_list.append(
+            ("Error", "No valid vertical line PAIRS found at expected distance.")
+        )
         return (None, None, None, None, None, warnings_list)
     else:
         num_vert_pairs_valid = len(x_key_pairs_valid)

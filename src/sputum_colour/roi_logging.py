@@ -21,6 +21,7 @@ def roi_error_fallback(
     filename,
     image_num,
     eval_subset_filenames,
+    *,
     num_keypoints=None,
     avg_num_of_matches_per_dst_keypoint=None,
     feature_match_fig=None,
@@ -213,13 +214,18 @@ def save_roi_stage_2_results(
 
     # Extra eval - save all bounding box lines images for analysis
 
+    # All hough lines in test tube
+
+    if lines_image is not None:
+        success = imwrite(f"{results_dir}/hough_lines/{filename}", lines_image)
+        if success == 0:
+            print(f"Error saving hough line image for {filename}")
+
     if vert_lines_fig is not None:
-        pass
-        # vert_lines_fig.savefig(f"{results_dir}/valid_vertical_hough_lines/{filename}")
+        vert_lines_fig.savefig(f"{results_dir}/valid_vertical_hough_lines/{filename}")
 
     if hor_lines_fig is not None:
-        pass
-        # hor_lines_fig.savefig(f"{results_dir}/valid_horizontal_hough_lines/{filename}")
+        hor_lines_fig.savefig(f"{results_dir}/valid_horizontal_hough_lines/{filename}")
 
     # Save ONLY subset images to results dir
     if filename in eval_subset_filenames:

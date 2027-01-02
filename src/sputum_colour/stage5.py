@@ -31,7 +31,7 @@ _ALGORITHM_BASED_MESSAGES = (
     "No hough lines detected in region mask (case 2)",
     "No vertical hough lines detected in region mask",
     "No horizontal hough lines detected in region mask",
-    "No valid vertical hough line pairs detected",
+    "No valid vertical line PAIRS found at expected distance",
     "No valid horizontal line PAIRS found at expected distance",
     "No valid test tube bounding box identified",
 )
@@ -105,6 +105,17 @@ def _average_stage_metrics(intermediate_results_dir: Path, stage: int) -> pd.Ser
             expected_columns = frame.columns
         elif not frame.columns.equals(expected_columns):
             raise ValueError(f"Metric columns do not match in {csv_path}")
+
+        # Older stage-2 fallback calls could serialize a Matplotlib Figure as a
+        # metric; treat that known artifact as missing while rejecting other text.
+        legacy_figures = frame.apply(
+            lambda column: (
+                column.astype("string")
+                .str.fullmatch(r"Figure\(\d+x\d+\)")
+                .fillna(False)
+            )
+        )
+        frame = frame.mask(legacy_figures)
         frames.append(frame.apply(pd.to_numeric, errors="raise"))
 
     metrics = pd.concat(frames, ignore_index=True)
@@ -182,8 +193,8 @@ def main(results_dir):
     (results_path / "log_files" / "log_file.txt").write_text(
         "\n".join(log_lines), encoding="utf-8"
     )
-    if log_path.is_file():
-        log_path.unlink()
+    # if log_path.is_file():
+    # log_path.unlink()
 
     return final_metrics
 
